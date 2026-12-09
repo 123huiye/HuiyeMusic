@@ -1,0 +1,859 @@
+package com.songguomusic.app.data.remote
+
+import android.util.Log
+import com.songguomusic.app.data.model.MusicSource
+import com.songguomusic.app.data.plugins.MusicPluginRepository
+import com.songguomusic.app.data.model.PlaybackQuality
+import com.songguomusic.app.data.model.Song
+import com.songguomusic.app.data.model.defaultPlaybackQuality
+import com.songguomusic.app.data.model.availablePlaybackQualities
+import com.songguomusic.app.data.model.hasPlaybackQualityAvailability
+import com.songguomusic.app.data.model.inferPlaybackQuality
+import com.songguomusic.app.data.model.mergePlaybackQualityAvailability
+import com.songguomusic.app.data.model.neteaseEncodeType
+import com.songguomusic.app.data.model.neteaseImmerseType
+import com.songguomusic.app.data.model.neteaseLevel
+import com.songguomusic.app.data.model.normalizePlaybackQuality
+import com.songguomusic.app.data.model.playbackQualityFallbackChain
+import com.songguomusic.app.data.model.playbackQualityLongLabel
+import com.songguomusic.app.data.model.requiresSvipFor
+import com.songguomusic.app.data.model.resolvedPlaybackQuality
+import com.songguomusic.app.data.model.supportsPlaybackQuality
+import com.songguomusic.app.data.model.unavailablePlaybackQualities
+import com.songguomusic.app.data.model.withPlaybackQuality
+import com.songguomusic.app.data.prefs.SettingsRepository
+import com.songguomusic.app.network.NetworkQualityAdvisor
+import com.songguomusic.app.data.remote.catalog.toCatalogAlbum
+import com.songguomusic.app.data.remote.catalog.toCatalogArtist
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/** 在线音源仓库：封装搜索与歌词获取逻辑 */
+@Singleton
+class RemoteMusicRepository @Inject constructor(
+    private val api: MusicSourceApi,
+    private val lrclibApi: LrclibApi,
+    private val accountRepository: NeteaseAccountRepository,
+    private val experimentalProviders: ExperimentalMusicProviders,
+    private val spotifyRepository: SpotifyRepository,
+    private val settingsRepository: SettingsRepository,
+    private val privateAccounts: PrivatePlaybackAccounts,
+    private val platformAccounts: PlatformAccountRepository,
+    private val musicPlugins: MusicPluginRepository,
+    private val networkQualityAdvisor: NetworkQualityAdvisor,
+) {
+
+    data class PlaybackResolution(
+        val song: Song?,
+        val message: String? = null,
+        val externalStarted: Boolean = false,
+        /** Per-song quality evidence may still be returned when an exact switch is rejected. */
+        val observedSong: Song? = null,
+    )
+
+    data class QueuePlaybackResolution(
+        val songs: List<Song>,
+        val startIndex: Int = 0,
+        val message: String? = null,
+    )
+
+    suspend fun searchSongs(
+        query: String,
+        limit: Int = 20,
+        offset: Int = 0,
+        sources: Set<MusicSource> = setOf(
+            MusicSource.NETEASE,
+            MusicSource.QQ,
+            MusicSource.KUGOU,
+            MusicSource.QISHUI,
+            MusicSource.PLUGIN,
+        ),
+    ): List<Song> {
+        val keyword = query.trim()
+        if (keyword.isBlank()) return emptyList()
+        val sourceOrder = listOf(MusicSource.NETEASE, MusicSource.QQ, MusicSource.KUGOU, MusicSource.QISHUI, MusicSource.PLUGIN)
+            .filter { it in sources }
+        return coroutineScope {
+            sourceOrder.map { source ->
+                async {
+                    runCatching {
+                        when (source) {
+                            MusicSource.NETEASE -> {
+                                val results = api.search(keyword, limit = limit, offset = offset).result?.songs.orEmpty()
+                                val detailResponse = if (results.isEmpty()) null else runCatching {
+                                    api.songDetails(
+                                        idsJson = results.joinToString(prefix = "[", postfix = "]") { "{\"id\":${it.id}}" },
+                                        cookie = accountRepository.cookieOrNull(),
+                                    )
+                                }.getOrElse { error ->
+                                    if (error is CancellationException) throw error
+                                    null
+                                }
+                                val details = detailResponse?.songs.orEmpty().associateBy(NeteaseTrack::id)
+                                val privileges = detailResponse?.privileges.orEmpty().associateBy(NeteasePrivilege::id)
+                                results.map { remote ->
+                                    val detail = details[remote.id]
+                                    val catalogArtists = (detail?.ar?.takeIf { it.isNotEmpty() } ?: remote.artists)
+                                        .mapNotNull { it.toCatalogArtist() }.distinctBy { it.stableKey }
+                                    val catalogAlbum = (detail?.al?.takeIf { it.id > 0 && it.name.isNotBlank() } ?: remote.album)
+                                        .toCatalogAlbum(catalogArtists)
+                                    val song = Song(
+                                    id = remote.id,
+                                    title = remote.name,
+                                    artist = detail?.ar?.joinToString("/") { it.name }?.takeIf(String::isNotBlank)
+                                        ?: remote.artistNames,
+                                    album = detail?.al?.name?.takeIf(String::isNotBlank) ?: remote.album.name,
+                                    albumId = detail?.al?.id?.takeIf { it > 0 } ?: remote.album.id,
+                                    durationMs = detail?.dt?.takeIf { it > 0 } ?: remote.duration,
+                                    path = null,
+                                    dateAddedSec = 0,
+                                    track = 0,
+                                    source = MusicSource.NETEASE,
+                                    remoteId = remote.id.toString(),
+                                    remoteArtworkUrl = (detail?.al?.picUrl?.takeIf(String::isNotBlank)
+                                        ?: remote.album.picUrl)
+                                        .takeIf { it.isNotBlank() }
+                                        ?.let(::httpsUrl),
+                                    platformData = mapOf("fee" to (detail?.fee ?: remote.fee).toString()),
+                                    catalogArtists = catalogArtists,
+                                    catalogAlbum = catalogAlbum,
+                                )
+                                    if (detail != null) {
+                                        song.withNeteasePlaybackAvailability(detail, privileges[remote.id])
+                                    } else {
+                                        song
+                                    }
+                                }
+                            }
+                            MusicSource.PLUGIN -> musicPlugins.searchSongs(keyword, limit, offset)
+                            MusicSource.QQ, MusicSource.KUGOU -> experimentalProviders.search(source, keyword, limit, offset)
+                            MusicSource.SPOTIFY -> if (offset == 0) spotifyRepository.search(keyword, limit) else emptyList()
+                            MusicSource.QISHUI -> experimentalProviders.search(source, keyword, limit, offset)
+                            else -> emptyList()
+                        }
+                    }.getOrElse { error ->
+                        if (error is CancellationException) throw error
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
+    private class PlaybackResolutionSnapshot(
+        val identity: PlaybackRequestIdentity,
+        val primaryAccount: String?,
+        val primaryCookie: String?,
+        val primarySvip: Boolean?,
+        val privateEnabled: Boolean,
+        val privateCredential: PrivatePlaybackCredential?,
+    ) {
+        override fun toString(): String = "PlaybackResolutionSnapshot(redacted)"
+    }
+    private val playbackRequests = PlaybackRequestCoordinator<PlaybackRequestIdentity, PlaybackResolution>()
+    private val playbackResolutionCache = com.songguomusic.app.util.SuspendingLruCache<PlaybackRequestIdentity, PlaybackResolution>(
+        capacity = 48,
+        maxAgeMs = 3 * 60_000L,
+    )
+    private val playbackCacheKeysBySong = java.util.concurrent.ConcurrentHashMap<String, MutableSet<PlaybackRequestIdentity>>()
+
+    internal fun invalidatePlaybackCache(song: Song) {
+        val keys = playbackCacheKeysBySong.remove(song.stableKey) ?: return
+        keys.forEach { key ->
+            // Overwrite with an expired lookup by clearing via a lightweight helper if needed;
+            // keep a per-song invalidation set checked on read for O(1) lock-free eviction.
+            invalidatedPlaybackKeys.add(key)
+        }
+    }
+    private val invalidatedPlaybackKeys = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<PlaybackRequestIdentity, Boolean>())
+
+    suspend fun resolvePlayback(
+        song: Song,
+        qualityOverride: PlaybackQuality? = null,
+    ): PlaybackResolution {
+        if (song.source == MusicSource.PLUGIN) {
+            return try {
+                val quality = when (qualityOverride) {
+                    null -> null
+                    PlaybackQuality.STANDARD -> "standard"
+                    PlaybackQuality.LOSSLESS, PlaybackQuality.HI_RES -> "lossless"
+                    else -> "high"
+                }
+                PlaybackResolution(musicPlugins.resolvePlayback(song, quality))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                PlaybackResolution(null, error.message ?: "插件播放地址读取失败")
+            }
+        }
+        // Spotify playback is an external side effect and must never be folded into a URL cache.
+        if (song.source == MusicSource.SPOTIFY || song.isLocal) return resolvePlaybackUncoordinated(song, qualityOverride)
+        return playbackRequests.executeCurrent(
+            capture = { capturePlaybackSnapshot(song, qualityOverride) },
+            keyOf = { it.identity },
+            load = { snapshot ->
+                val identity = snapshot.identity
+                if (identity !in invalidatedPlaybackKeys) {
+                    playbackResolutionCache.peek(identity)?.let { return@executeCurrent it }
+                } else {
+                    invalidatedPlaybackKeys.remove(identity)
+                }
+                resolvePlaybackUncoordinated(identity.song, qualityOverride, snapshot).also { resolved ->
+                    val resolvedSong = resolved.song
+                    if (resolvedSong != null && !resolvedSong.isTrial && !resolvedSong.remoteStreamUrl.isNullOrBlank()) {
+                        playbackResolutionCache.put(identity, resolved)
+                        playbackCacheKeysBySong.computeIfAbsent(identity.song.stableKey) {
+                            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+                        }.add(identity)
+                    }
+                }
+            },
+            scopeChanged = { PlaybackResolution(null, "账号或播放设置正在变化，请重试") },
+        )
+    }
+
+    private suspend fun effectiveRequestedQuality(
+        source: MusicSource,
+        qualityOverride: PlaybackQuality?,
+    ): PlaybackQuality {
+        if (!source.supportsPlaybackQuality()) return defaultPlaybackQuality(source)
+        if (qualityOverride != null) return normalizePlaybackQuality(source, qualityOverride)
+        val preferred = settingsRepository.playbackQuality(source).first()
+        val adaptive = settingsRepository.autoAdaptQualityByNetwork.first()
+        return if (adaptive) networkQualityAdvisor.adaptQuality(source, preferred)
+        else normalizePlaybackQuality(source, preferred)
+    }
+
+    private suspend fun capturePlaybackSnapshot(song: Song, qualityOverride: PlaybackQuality?): PlaybackResolutionSnapshot {
+        val isNetease = song.source == MusicSource.NETEASE
+        val activeNetease = if (isNetease) accountRepository.session.first() else null
+        val activePlatform = if (!isNetease) platformAccounts.session(song.source).first() else null
+        val primarySvip = activeNetease?.profile?.takeIf(NeteaseSessionProfile::svipKnown)?.svipActive
+        val privateEnabled = settingsRepository.privatePlaybackAccountEnabled.first()
+        val privateCredential = if (privateEnabled) withContext(Dispatchers.IO) {
+            privateAccounts.credential(song.source)
+        } else null
+        val quality = effectiveRequestedQuality(song.source, qualityOverride)
+        // Always strip transient playback_* / quality_catalog_* metadata so prefetched neighbors
+        // hit the exact same PlaybackRequestIdentity key without firing a duplicate API request.
+        val clean = song.withoutAccountPlaybackResolution()
+        val primaryAccount = if (isNetease) activeNetease?.profile?.userId?.toString()
+            else activePlatform?.takeIf { it.loggedIn }?.userId
+        val primaryCookie = if (isNetease) activeNetease?.cookie else null
+        val identity = PlaybackRequestIdentity(clean, quality, qualityOverride != null,
+            PlaybackAuthorizationScope(primaryAccount, primaryCookie, primarySvip, privateEnabled,
+                privateCredential?.userId, privateCredential?.cookie))
+        return PlaybackResolutionSnapshot(identity, primaryAccount, primaryCookie, primarySvip,
+            privateEnabled, privateCredential)
+    }
+
+    private suspend fun resolvePlaybackUncoordinated(
+        song: Song,
+        qualityOverride: PlaybackQuality?,
+        snapshot: PlaybackResolutionSnapshot? = null,
+    ): PlaybackResolution {
+        val enabled = snapshot?.privateEnabled ?: settingsRepository.privatePlaybackAccountEnabled.first()
+        val clean = if (song.usesPrivatePlaybackAccount) song.withoutAccountPlaybackResolution()
+            else song.copy(remoteStreamUrl = null)
+        val primary = resolvePrimaryPlayback(clean, qualityOverride, snapshot)
+        return resolvePrivatePlaybackFallback(clean, enabled, primary) {
+            val credential = (if (snapshot != null) snapshot.privateCredential else privateAccounts.credential(song.source))
+                ?: return@resolvePrivatePlaybackFallback null
+            val primaryId = if (snapshot != null) snapshot.primaryAccount
+                else if (song.source == MusicSource.NETEASE) accountRepository.session.first()?.profile?.userId?.toString()
+                else platformAccounts.session(song.source).first()?.userId
+            if (credential.userId == primaryId || !settingsRepository.privatePlaybackAccountEnabled.first()) {
+                return@resolvePrivatePlaybackFallback null
+            }
+            val quality = snapshot?.identity?.quality
+                ?: normalizePlaybackQuality(song.source, qualityOverride ?: settingsRepository.playbackQuality(song.source).first())
+            val backup = try { resolvePrivateAccount(clean.withoutAccountPlaybackResolution(), quality, qualityOverride != null, credential) }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                PlaybackResolution(null)
+            }
+            // A setting change while the request is in flight cannot publish a private URL.
+            if (settingsRepository.privatePlaybackAccountEnabled.first()) backup else null
+        }
+    }
+
+    internal suspend fun resolvePrivateAccount(
+        song: Song, quality: PlaybackQuality, strict: Boolean, credential: PrivatePlaybackCredential,
+    ): PlaybackResolution {
+        require(song.source == credential.source)
+        return if (song.source == MusicSource.NETEASE) {
+            val svip = if (strict && quality.requiresSvipFor(song.source))
+                accountRepository.playbackAccountSvip(credential.cookie, credential.userId.toLongOrNull() ?: return PlaybackResolution(null)) else null
+            resolveNeteasePlayback(song, quality, strict, credential.cookie, svip)
+        } else if (song.source == MusicSource.KUGOU) {
+            val result = experimentalProviders.resolve(song, quality, credential.cookie)
+            if (strict) result.requireExactQuality(song.source, quality) else result
+        } else PlaybackResolution(null)
+    }
+
+    private suspend fun resolvePrimaryPlayback(
+        song: Song,
+        qualityOverride: PlaybackQuality? = null,
+        snapshot: PlaybackResolutionSnapshot? = null,
+    ): PlaybackResolution {
+        val supportsQuality = song.source.supportsPlaybackQuality()
+        val strictQuality = qualityOverride != null && supportsQuality
+        val requestedQuality = snapshot?.identity?.quality ?: effectiveRequestedQuality(song.source, qualityOverride)
+        if (song.source in setOf(MusicSource.QQ, MusicSource.KUGOU, MusicSource.QISHUI)) {
+            val resolution = experimentalProviders.resolve(song, requestedQuality)
+            return if (strictQuality) {
+                resolution.requireExactQuality(song.source, requestedQuality)
+            } else {
+                resolution
+            }
+        }
+        if (song.source == MusicSource.SPOTIFY) {
+            val message = spotifyRepository.play(song)
+            return PlaybackResolution(
+                song = null,
+                message = message ?: "已交给 Spotify 播放",
+                externalStarted = message == null,
+            )
+        }
+        if (song.source != MusicSource.NETEASE) return PlaybackResolution(song)
+        return runCatching {
+            resolveNeteasePlayback(
+                song = song,
+                requestedQuality = requestedQuality,
+                strictQuality = strictQuality,
+                cookie = if (snapshot != null) snapshot.primaryCookie else accountRepository.cookieOrNull(),
+                svipActive = if (snapshot != null) snapshot.primarySvip else accountRepository.svipActive.value,
+                pinAnonymousCookie = snapshot != null,
+            )
+        }.getOrElse {
+            if (it is CancellationException) throw it
+            PlaybackResolution(null, "播放地址获取失败，请稍后重试")
+        }
+    }
+
+    internal suspend fun resolveNeteasePlayback(
+        song: Song,
+        requestedQuality: PlaybackQuality,
+        strictQuality: Boolean,
+        cookie: String?,
+        svipActive: Boolean?,
+        pinAnonymousCookie: Boolean = false,
+    ): PlaybackResolution {
+        val preparation = prepareNeteasePlayback(
+            song = song,
+            requestedQuality = requestedQuality,
+            strictQuality = strictQuality,
+            inspect = { inspectNeteasePlaybackAvailability(it, cookie) },
+            probe = { candidate ->
+                requestNeteasePlayback(
+                    ids = "[${song.id}]",
+                    requestedQuality = requestedQuality,
+                    candidate = candidate,
+                    fallbackIndex = 0,
+                    cookie = cookie,
+                    pinAnonymousCookie = pinAnonymousCookie,
+                )
+            },
+        )
+        val inspectedSong = preparation.song
+        if (strictQuality) {
+            neteaseSvipSwitchFailure(requestedQuality, svipActive)?.let {
+                return PlaybackResolution(song = null, message = it, observedSong = inspectedSong)
+            }
+            if (requestedQuality in inspectedSong.unavailablePlaybackQualities.orEmpty()) {
+                return PlaybackResolution(
+                    song = null,
+                    message = "当前歌曲不提供${playbackQualityLongLabel(MusicSource.NETEASE, requestedQuality)}，切换失败",
+                    observedSong = inspectedSong,
+                )
+            }
+        }
+        var lastMessage: String? = null
+        var trialFallback: PlaybackResolution? = null
+        var bestFullFallback: Pair<PlaybackResolution, PlaybackQuality>? = null
+        val observedAvailable = inspectedSong.availablePlaybackQualities.orEmpty().toMutableSet()
+        val observedUnavailable = inspectedSong.unavailablePlaybackQualities.orEmpty().toMutableSet()
+        fun Song.withStableObservations(): Song = if (inspectedSong.hasPlaybackQualityAvailability) {
+            mergePlaybackQualityAvailability(
+                available = observedAvailable,
+                unavailable = observedUnavailable,
+            )
+        } else {
+            // A single URL response is partial evidence. Do not mark it as a complete song-detail
+            // inspection or future menu openings would treat every unprobed tier as available.
+            this
+        }
+        fun observedSong(): Song = inspectedSong.withStableObservations()
+        fun PlaybackResolution.withLatestObservations(): PlaybackResolution {
+            val annotated = (this.song ?: observedSong()).withStableObservations()
+            return if (this.song != null) {
+                copy(song = annotated, observedSong = annotated)
+            } else {
+                copy(observedSong = annotated)
+            }
+        }
+        val candidates = playbackQualityCandidatesForSong(
+            source = MusicSource.NETEASE,
+            requested = requestedQuality,
+            strict = strictQuality,
+            unavailableQualities = observedUnavailable,
+        )
+        for ((fallbackIndex, candidate) in candidates.withIndex()) {
+            // Some special levels are automatically downgraded by Netease. Do not immediately
+            // accept that first low response: an explicitly requested lower candidate (for example
+            // Hi-Res) can still be available and is a better result than the automatic SQ fallback.
+            if ((bestFullFallback?.second?.rank ?: 0) >= candidate.rank) break
+            val response = try {
+                preparation.responseFor(candidate)?.getOrThrow() ?: requestNeteasePlayback(
+                    ids = "[${inspectedSong.id}]",
+                    requestedQuality = requestedQuality,
+                    candidate = candidate,
+                    fallbackIndex = fallbackIndex,
+                    cookie = cookie,
+                    pinAnonymousCookie = pinAnonymousCookie,
+                )
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                Log.w(
+                    "SongguoMusicPlayback",
+                    "Netease quality probe failed level=${candidate.neteaseLevel()} error=${error.javaClass.simpleName}",
+                )
+                lastMessage = "网易云${playbackQualityLongLabel(MusicSource.NETEASE, candidate)}请求失败"
+                continue
+            }
+            val data = response.originalPlaybackFor(inspectedSong.id)
+            if (data == null) {
+                lastMessage = "网易云没有返回播放信息"
+                continue
+            }
+            val url = data.url?.takeIf(String::isNotBlank)
+            if (url == null) {
+                lastMessage = data.message?.takeIf(String::isNotBlank)
+                    ?: "网易云${playbackQualityLongLabel(MusicSource.NETEASE, candidate)}当前不可用"
+                continue
+            }
+            val trial = data.freeTrialInfo != null
+            val resolvedQuality = inferPlaybackQuality(data.level, data.br, candidate)
+            val codecFailure = neteaseVividCodecFailure(resolvedQuality, data.type)
+            if (codecFailure != null) {
+                if (strictQuality) {
+                    return PlaybackResolution(song = null, message = codecFailure)
+                        .withLatestObservations()
+                }
+                lastMessage = codecFailure
+                continue
+            }
+            if (strictQuality) {
+                strictPlaybackQualityFailure(
+                    source = MusicSource.NETEASE,
+                    requested = requestedQuality,
+                    resolved = resolvedQuality,
+                    isTrial = trial,
+                )?.let { failure ->
+                    if (!trial) observedAvailable += resolvedQuality
+                    return PlaybackResolution(song = null, message = failure)
+                        .withLatestObservations()
+                }
+            }
+            if (!trial) {
+                observedAvailable += resolvedQuality
+                observedUnavailable -= resolvedQuality
+            }
+            val playable = inspectedSong.copy(
+                remoteStreamUrl = httpsUrl(url),
+                durationMs = data.time.takeIf { it > 0 } ?: song.durationMs,
+                isTrial = trial,
+            ).withPlaybackQuality(
+                requested = requestedQuality,
+                resolved = resolvedQuality,
+                bitrate = data.br,
+            )
+            val notices = buildList {
+                if (resolvedQuality.rank < requestedQuality.rank) {
+                    add("当前账号已使用${playbackQualityLongLabel(MusicSource.NETEASE, resolvedQuality)}")
+                }
+                if (trial) {
+                    val trialDurationMs = (data.freeTrialInfo?.end ?: 0L) -
+                        (data.freeTrialInfo?.start ?: 0L)
+                    val trialSeconds = trialDurationMs.takeIf { it > 0L }
+                        ?.div(1_000L)
+                        ?: data.time.coerceAtLeast(0L).div(1_000L)
+                    add("当前为 $trialSeconds 秒试听片段")
+                }
+            }
+            val resolution = PlaybackResolution(
+                song = playable,
+                message = notices.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            )
+            if (strictQuality) return resolution.copy(message = null).withLatestObservations()
+            if (trial) {
+                if (trialFallback == null) trialFallback = resolution
+                continue
+            }
+            if (resolvedQuality.rank >= candidate.rank) return resolution.withLatestObservations()
+            val previousBest = bestFullFallback
+            if (previousBest == null || resolvedQuality.rank > previousBest.second.rank) {
+                bestFullFallback = resolution to resolvedQuality
+            }
+        }
+        return (bestFullFallback?.first ?: trialFallback ?: PlaybackResolution(
+            null,
+            lastMessage ?: if (cookie == null) {
+                "该歌曲暂不支持匿名播放"
+            } else {
+                "当前账号暂不支持播放该歌曲"
+            },
+        )).withLatestObservations()
+    }
+
+    /**
+     * Old playback sessions may predate per-song quality metadata. Refresh one song detail once so
+     * the selector and automatic fallback use the song's real file nodes instead of a global
+     * preference. A failed detail lookup is non-fatal and leaves the existing playback path intact.
+     */
+    private suspend fun inspectNeteasePlaybackAvailability(song: Song, cookie: String?): Song =
+        inspectNeteaseQualityCatalog(
+            song = song,
+            loadDetails = {
+                try {
+                    val response = api.songDetails(
+                        idsJson = "[{\"id\":${song.id}}]",
+                        cookie = cookie,
+                    )
+                    val track = response.songs.firstOrNull { it.id == song.id }
+                    val privilege = response.privileges.firstOrNull { it.id == song.id }
+                    if (track != null) song.withNeteasePlaybackAvailability(track, privilege) else song
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    Log.w(
+                        QUALITY_LOG_TAG,
+                        "event=availability source=NETEASE songId=${song.id} result=detail_error " +
+                            "errorClass=${error.javaClass.simpleName}",
+                    )
+                    song
+                }
+            },
+            loadCatalog = {
+                try {
+                    val response = api.songQualityCatalog(song.id, cookie)
+                    response.data?.takeIf { response.code == 200 }
+                        ?.let { neteaseQualityCatalogAvailability(it, song.id) }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    Log.w(QUALITY_LOG_TAG, "event=catalog source=NETEASE songId=${song.id} " +
+                        "result=unconfirmed errorClass=${error.javaClass.simpleName}")
+                    null
+                }
+            },
+        )
+
+    /** Read-only stream-wise: refresh menus for restored sessions without replacing or playing audio. */
+    suspend fun refreshPlaybackAvailability(song: Song): Song =
+        if (song.source == MusicSource.NETEASE) {
+            inspectNeteasePlaybackAvailability(song, accountRepository.cookieOrNull())
+        } else song
+
+    /** 只访问 LRCLIB，不再隐式转到网易云；供本地歌曲使用。 */
+    suspend fun fetchLrclibLyrics(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+    ): String? {
+        val durationSec = (durationMs / 1000).toInt()
+
+        // 1) LRCLIB 精确匹配（含专辑与时长）
+        readAttemptOrNull {
+            lrclibApi.get(title, artist, album, durationSec).syncedLyrics
+        }?.takeIf { it.isNotBlank() }?.let { return it }
+
+        // 2) LRCLIB 精确匹配（忽略专辑）
+        readAttemptOrNull {
+            lrclibApi.get(title, artist, "", durationSec).syncedLyrics
+        }?.takeIf { it.isNotBlank() }?.let { return it }
+
+        // 3) LRCLIB 搜索：歌名+歌手，按时长就近挑最佳
+        readAttemptOrNull { pickBestLrclibLyrics(lrclibApi.search(title, artist), title, artist, album, durationSec) }
+            ?.let { return it }
+
+        // 4) LRCLIB 仅歌名搜索
+        readAttemptOrNull { pickBestLrclibLyrics(lrclibApi.search(title, ""), title, artist, album, durationSec) }
+            ?.let { return it }
+        return null
+    }
+
+    /**
+     * XEAPI is the authoritative Android quality endpoint. Only transport/crypto failures fall
+     * back to the legacy endpoint; a valid XEAPI response with `url=null` remains a genuine
+     * provider result and is handled by the normal quality fallback chain.
+     */
+    private suspend fun requestNeteasePlayback(
+        ids: String,
+        requestedQuality: PlaybackQuality,
+        candidate: PlaybackQuality,
+        fallbackIndex: Int,
+        cookie: String?,
+        pinAnonymousCookie: Boolean = false,
+    ): NeteasePlaybackResponse {
+        try {
+            accountRepository.playbackUrlV1(
+                ids = ids,
+                level = candidate.neteaseLevel(),
+                immerseType = candidate.neteaseImmerseType(),
+                cookie = if (pinAnonymousCookie) pinnedNeteaseTransportCookie(cookie) else cookie,
+            )?.let { response ->
+                logNeteaseQuality(
+                    response = response,
+                    requestedQuality = requestedQuality,
+                    candidate = candidate,
+                    fallbackIndex = fallbackIndex,
+                    endpoint = "xeapi",
+                    authPresent = cookie != null,
+                )
+                return response
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            Log.w(
+                QUALITY_LOG_TAG,
+                "event=resolve source=NETEASE requested=${requestedQuality.name} " +
+                    "candidate=${candidate.name} fallbackIndex=$fallbackIndex endpoint=xeapi " +
+                    "authPresent=${cookie != null} result=transport_error " +
+                    "errorClass=${error.javaClass.simpleName}",
+            )
+        }
+        return api.playbackUrl(
+            ids = ids,
+            level = candidate.neteaseLevel(),
+            encodeType = candidate.neteaseEncodeType(),
+            immerseType = candidate.neteaseImmerseType(),
+            cookie = cookie,
+        ).also { response ->
+            logNeteaseQuality(
+                response = response,
+                requestedQuality = requestedQuality,
+                candidate = candidate,
+                fallbackIndex = fallbackIndex,
+                endpoint = "plain_fallback",
+                authPresent = cookie != null,
+            )
+        }
+    }
+
+    private fun logNeteaseQuality(
+        response: NeteasePlaybackResponse,
+        requestedQuality: PlaybackQuality,
+        candidate: PlaybackQuality,
+        fallbackIndex: Int,
+        endpoint: String,
+        authPresent: Boolean,
+    ) {
+        val data = response.data.firstOrNull()
+        val url = data?.url?.takeIf(String::isNotBlank)
+        val host = url?.toHttpUrlOrNull()?.host.orEmpty().ifBlank { "none" }
+        Log.i(
+            QUALITY_LOG_TAG,
+            "event=resolve source=NETEASE requested=${requestedQuality.name} " +
+                "candidate=${candidate.name} fallbackIndex=$fallbackIndex endpoint=$endpoint " +
+                "songId=${data?.id ?: 0L} dataCode=${data?.code ?: response.code} " +
+                "reportedLevel=${data?.level ?: "none"} reportedBr=${data?.br ?: 0L} " +
+                "codec=${data?.type ?: "none"} fee=${data?.fee ?: -1} httpCode=${response.code} " +
+                "urlPresent=${url != null} urlHost=$host trial=${data?.freeTrialInfo != null} " +
+                "authPresent=$authPresent result=${if (url == null) "unavailable" else "available"}",
+        )
+    }
+
+    private fun PlaybackResolution.requireExactQuality(
+        source: MusicSource,
+        requested: PlaybackQuality,
+    ): PlaybackResolution {
+        val playable = song ?: return this
+        val failure = strictPlaybackQualityFailure(
+            source = source,
+            requested = requested,
+            resolved = playable.resolvedPlaybackQuality,
+            isTrial = playable.isTrial,
+        )
+        return if (failure == null) {
+            // A strict switch only reports failures. Provider success notes must not create a
+            // floating confirmation after the current MediaItem is replaced.
+            copy(message = null)
+        } else {
+            PlaybackResolution(song = null, message = failure)
+        }
+    }
+
+    private fun httpsUrl(url: String): String =
+        if (url.startsWith("http://")) "https://${url.removePrefix("http://")}" else url
+
+    private companion object {
+        const val QUALITY_LOG_TAG = "SongguoMusicQuality"
+    }
+}
+
+/**
+ * Explicit quality changes are exact transactions: a provider response is usable only when it
+ * proves the requested tier and is a full stream. Automatic playback keeps its normal fallback
+ * policy and therefore does not call this guard.
+ */
+internal fun strictPlaybackQualityFailure(
+    source: MusicSource,
+    requested: PlaybackQuality,
+    resolved: PlaybackQuality?,
+    isTrial: Boolean,
+): String? {
+    val requestedLabel = playbackQualityLongLabel(source, requested)
+    return when {
+        isTrial -> "${source.displayName}$requestedLabel 当前只返回试听片段，未更改音质"
+        resolved == null -> "${source.displayName}未能确认$requestedLabel 的真实档位，未更改音质"
+        resolved != requested -> {
+            val actualLabel = playbackQualityLongLabel(source, resolved)
+            "${source.displayName}$requestedLabel 当前不可用；实际仅返回$actualLabel，未更改音质"
+        }
+        else -> null
+    }
+}
+
+internal fun neteaseSvipSwitchFailure(
+    requested: PlaybackQuality,
+    svipActive: Boolean?,
+): String? = if (
+    requested.requiresSvipFor(MusicSource.NETEASE) && svipActive == false
+) {
+    "当前账号非 SVIP，切换失败"
+} else {
+    null
+}
+
+/**
+ * The current player deliberately negotiates NetEase Vivid as MP3. Never commit an exact Vivid
+ * label when the provider omitted the codec or returned a different representation: Media3
+ * preparation is asynchronous, so discovering an unsupported format afterwards would be too late
+ * to keep the previous quality transaction intact.
+ */
+internal fun neteaseVividCodecFailure(
+    resolved: PlaybackQuality,
+    codec: String?,
+): String? {
+    if (resolved != PlaybackQuality.VIVID) return null
+    val normalized = codec?.trim()?.lowercase()?.substringBefore(';').orEmpty()
+    return if (normalized in setOf("mp3", "mpeg", "audio/mpeg")) {
+        null
+    } else {
+        "网易云臻音全景声返回了当前播放器无法确认的音频格式，未更改音质"
+    }
+}
+
+internal fun playbackQualityCandidatesForRequest(
+    source: MusicSource,
+    requested: PlaybackQuality,
+    strict: Boolean,
+): List<PlaybackQuality> {
+    val normalized = normalizePlaybackQuality(source, requested)
+    return if (strict) {
+        listOf(normalized)
+    } else {
+        playbackQualityFallbackChain(source, normalized)
+    }
+}
+
+/** Removes tiers that the current song detail conclusively says do not exist. */
+internal fun playbackQualityCandidatesForSong(
+    source: MusicSource,
+    requested: PlaybackQuality,
+    strict: Boolean,
+    unavailableQualities: Set<PlaybackQuality>,
+): List<PlaybackQuality> {
+    val candidates = playbackQualityCandidatesForRequest(source, requested, strict)
+    if (strict || unavailableQualities.isEmpty()) return candidates
+    return candidates.filterNot(unavailableQualities::contains).ifEmpty { candidates.takeLast(1) }
+}
+
+internal class NeteasePlaybackPreparation(
+    val song: Song,
+    private val attemptedQuality: PlaybackQuality? = null,
+    private val attempt: Result<NeteasePlaybackResponse>? = null,
+) {
+    fun responseFor(candidate: PlaybackQuality): Result<NeteasePlaybackResponse>? =
+        attempt.takeIf { candidate == attemptedQuality }
+}
+
+/**
+ * A full stream for the requested tier can start before the optional quality catalog is ready.
+ * Uncertain results still use the inspected catalog and the ordinary candidate loop.
+ */
+internal suspend fun prepareNeteasePlayback(
+    song: Song,
+    requestedQuality: PlaybackQuality,
+    strictQuality: Boolean,
+    inspect: suspend (Song) -> Song,
+    probe: suspend (PlaybackQuality) -> NeteasePlaybackResponse,
+): NeteasePlaybackPreparation {
+    if (song.hasFreshNeteaseQualityCatalog()) return NeteasePlaybackPreparation(song)
+    val requested = normalizePlaybackQuality(MusicSource.NETEASE, requestedQuality)
+    if (strictQuality || requested in song.unavailablePlaybackQualities.orEmpty()) {
+        return NeteasePlaybackPreparation(inspect(song))
+    }
+    val attempt = runCatching { probe(requested) }.onFailure { error ->
+        if (error is CancellationException) throw error
+    }
+    val data = attempt.getOrNull()?.originalPlaybackFor(song.id)
+    val exactFullStream = data != null && !data.url.isNullOrBlank() && data.freeTrialInfo == null &&
+        inferPlaybackQuality(data.level, data.br, requested) == requested &&
+        neteaseVividCodecFailure(requested, data.type) == null
+    return NeteasePlaybackPreparation(if (exactFullStream) song else inspect(song), requested, attempt)
+}
+
+/** LRCLIB 搜索回退必须同时匹配歌名、至少一位歌手和合理时长，避免 Live/翻唱错词。 */
+internal fun pickBestLrclibLyrics(
+    tracks: List<LrclibTrack>,
+    title: String,
+    artist: String,
+    album: String,
+    durationSec: Int,
+): String? {
+    val expectedTitle = normalizeLyricsMatchText(title.removeSuffix(".mp3"))
+    val expectedArtists = artistTokens(artist)
+    val expectedAlbum = normalizeLyricsMatchText(album)
+    val maxDurationDelta = maxOf(8, (durationSec * 0.05).toInt())
+    return tracks.asSequence()
+        .filter { !it.instrumental && !it.syncedLyrics.isNullOrBlank() }
+        .filter { normalizeLyricsMatchText(it.trackName) == expectedTitle }
+        .filter { candidate ->
+            val candidateArtists = artistTokens(candidate.artistName)
+            expectedArtists.isEmpty() || candidateArtists.any(expectedArtists::contains)
+        }
+        .filter { durationSec <= 0 || kotlin.math.abs(it.duration.toInt() - durationSec) <= maxDurationDelta }
+        .sortedWith(
+            compareByDescending<LrclibTrack> {
+                expectedAlbum.isNotBlank() && normalizeLyricsMatchText(it.albumName) == expectedAlbum
+            }.thenBy { kotlin.math.abs(it.duration.toInt() - durationSec) },
+        )
+        .firstOrNull()
+        ?.syncedLyrics
+        ?.takeIf(String::isNotBlank)
+}
+
+private val LYRICS_AUDIO_EXT_REGEX = Regex("""\.(mp3|flac|m4a|aac|ogg|wav)$""")
+private val LYRICS_PUNCT_REGEX = Regex("""[\p{P}\p{S}\s]+""")
+private val LYRICS_ARTIST_SPLIT_REGEX = Regex("""\s*(?:/|、|&|,|;| feat\.? | ft\.? | featuring )\s*""", RegexOption.IGNORE_CASE)
+
+internal fun normalizeLyricsMatchText(value: String): String = java.text.Normalizer
+    .normalize(value, java.text.Normalizer.Form.NFKC)
+    .lowercase()
+    .replace(LYRICS_AUDIO_EXT_REGEX, "")
+    .replace(LYRICS_PUNCT_REGEX, "")
+
+private fun artistTokens(value: String): Set<String> = value
+    .split(LYRICS_ARTIST_SPLIT_REGEX)
+    .map(::normalizeLyricsMatchText)
+    .filter(String::isNotBlank)
+    .toSet()

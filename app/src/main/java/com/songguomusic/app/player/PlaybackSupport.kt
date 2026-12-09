@@ -1,0 +1,535 @@
+package com.songguomusic.app.player
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import com.songguomusic.app.BuildConfig
+import com.songguomusic.app.data.model.MusicSource
+import com.songguomusic.app.data.model.Song
+import com.songguomusic.app.data.remote.NeteaseAccountRepository
+import com.songguomusic.app.data.remote.PlatformAccountRepository
+import com.songguomusic.app.data.repository.FAVORITES_PLAYLIST_ID
+import com.songguomusic.app.data.repository.PlaylistRepository
+import com.songguomusic.app.network.SongHttpClients
+import java.io.IOException
+import java.nio.ByteBuffer
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+
+internal data class EmilyRhythmEvent(val generation: Long, val outputStreamOffsetUs: Long, val frame: RhythmTransientFrame)
+
+/** Source-clock expiry preserves legitimately buffered future events, regardless of wall arrival. */
+internal class EmilyRhythmQueue(private val capacity: Int = 256) {
+    private val events = ArrayDeque<EmilyRhythmEvent>()
+    init { require(capacity in 1..256) }
+    fun clear() = events.clear()
+    fun offer(event: EmilyRhythmEvent) {
+        if (event.frame.sampleTimeUs == Long.MIN_VALUE) return
+        while (events.size >= capacity) events.removeFirst()
+        events.addLast(event)
+    }
+    fun drain(generation: Long, sourcePositionUs: Long, limit: Int = 128): List<EmilyRhythmEvent> {
+        val result = ArrayList<EmilyRhythmEvent>()
+        while (events.isNotEmpty() && result.size < limit) {
+            val event = events.removeFirst()
+            if (event.generation != generation || sourcePositionUs != Long.MIN_VALUE &&
+                event.frame.sampleTimeUs < sourcePositionUs - 1_500_000L) continue
+            result += event
+        }
+        return result
+    }
+    fun size(): Int = events.size
+}
+
+/** Preserve every detected attack; decimate only the continuous control stream to 20 Hz. */
+internal class RhythmEventCadence {
+    private var lastContinuousUs = Long.MIN_VALUE
+    fun reset() { lastContinuousUs = Long.MIN_VALUE }
+    fun accepts(frame: RhythmTransientFrame): Boolean {
+        if (frame.sampleTimeUs == Long.MIN_VALUE) return false
+        val attack = maxOf(frame.lowImpact, frame.wideImpact, frame.highImpact) > 0f
+        val continuous = lastContinuousUs == Long.MIN_VALUE || frame.sampleTimeUs < lastContinuousUs ||
+            frame.sampleTimeUs - lastContinuousUs >= 50_000L
+        if (continuous) lastContinuousUs = frame.sampleTimeUs
+        return attack || continuous
+    }
+}
+
+/** Restore only the small confirmed index before publishing the resumed song. Never calls HTTP. */
+class StartupFavoriteRestorer @Inject constructor(
+    private val netease: NeteaseAccountRepository,
+    private val platform: PlatformAccountRepository,
+) {
+    suspend fun restore(song: Song) {
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            when (song.source) {
+                MusicSource.NETEASE -> netease.restoreLikedSongs()
+                MusicSource.QQ, MusicSource.KUGOU -> platform.restoreLiked(song.source)
+                else -> Unit
+            }
+            if (BuildConfig.DEBUG) {
+                val cached = when (song.source) {
+                    MusicSource.NETEASE -> netease.cachedLiked(song.id)
+                    MusicSource.QQ, MusicSource.KUGOU -> platform.cachedLiked(song)
+                    else -> null
+                }
+                Log.d("StartupFavorite", "local index ready before song publication: source=${song.source}, " +
+                    "known=${cached != null}, liked=$cached, elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A missing/corrupt local snapshot must not prevent session restoration or playback.
+        }
+    }
+}
+
+internal data class SystemFavoriteState(val songKey: String?, val liked: Boolean)
+
+internal fun systemSongIsFavorite(
+    song: Song?, local: Set<Long>, netease: Set<Long>, platform: Set<String>,
+): Boolean = song != null && when (song.source) {
+    MusicSource.LOCAL -> song.id in local
+    MusicSource.NETEASE -> song.id in netease
+    else -> song.stableKey in platform
+}
+
+/** System buttons share the app's existing favorite stores and account write APIs. */
+class MediaSessionFavorites @Inject constructor(
+    private val local: PlaylistRepository,
+    private val netease: NeteaseAccountRepository,
+    private val platform: PlatformAccountRepository,
+) {
+    internal fun observe(song: Flow<Song?>): Flow<SystemFavoriteState> =
+        combine(song, local.favoriteIds, netease.likedSongIds, platform.likedKeys) { current, a, b, c ->
+            SystemFavoriteState(current?.stableKey, systemSongIsFavorite(current, a, b, c))
+        }.distinctUntilChanged()
+
+    suspend fun setLiked(song: Song, liked: Boolean) {
+        when (song.source) {
+            MusicSource.LOCAL -> if (liked) {
+                local.addSongToPlaylist(FAVORITES_PLAYLIST_ID, song.id)
+            } else {
+                local.removeSongFromPlaylist(FAVORITES_PLAYLIST_ID, song.id)
+            }
+            MusicSource.NETEASE -> netease.setSongLiked(song.id, liked, song)
+            else -> platform.toggleLiked(song, currentlyLiked = !liked)
+        }
+    }
+}
+
+internal val mediaSessionQueueCommands = intArrayOf(
+    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+    Player.COMMAND_SEEK_TO_PREVIOUS,
+    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+    Player.COMMAND_SEEK_TO_NEXT,
+)
+
+internal fun isMediaSessionQueueCommand(command: Int): Boolean =
+    command in mediaSessionQueueCommands
+
+@UnstableApi
+internal fun Player.Commands.withQueueNavigation(): Player.Commands =
+    buildUpon().addAll(*mediaSessionQueueCommands).build()
+
+/**
+ * Bridges system media controls to [PlayerController]'s complete queue.
+ *
+ * Online playback deliberately keeps only the current resolved item in ExoPlayer while the full
+ * metadata queue lives in PlayerController. Exposing the raw ExoPlayer to MediaSession therefore
+ * made Android hide Next and made Previous operate on the single resolved item. This forwarding
+ * player keeps the transport commands available and routes them through the real app queue.
+ */
+@UnstableApi
+class MediaSessionPlayer(
+    private val controller: PlayerController,
+) : SystemFavoritePlayer(controller.player) {
+    override fun play() = controller.resumePlayback()
+    override fun pause() = controller.pausePlayback()
+    override fun stop() = controller.stopPlayback()
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady) controller.resumePlayback() else controller.pausePlayback()
+    }
+
+    override fun getAvailableCommands(): Player.Commands =
+        super.getAvailableCommands().withQueueNavigation()
+
+    override fun isCommandAvailable(command: Int): Boolean =
+        isMediaSessionQueueCommand(command) || super.isCommandAvailable(command)
+
+    override fun seekToNextMediaItem() = controller.next()
+
+    override fun seekToNext() = controller.next()
+
+    override fun seekToPreviousMediaItem() = controller.previous()
+
+    override fun seekToPrevious() = controller.previous()
+}
+
+/** Observe the sink's media clock; all audio operations and buffers delegate unchanged. */
+@UnstableApi
+internal class VisualClockAudioSink(sink: AudioSink, private val spectrum: SpectrumProcessor) : ForwardingAudioSink(sink) {
+    private var input: ByteBuffer? = null
+    private var inputTimeUs = Long.MIN_VALUE
+    init { spectrum.usePresentationClock() }
+
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        spectrum.setOutputStreamOffsetUs(outputStreamOffsetUs)
+        super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        if (input !== buffer || inputTimeUs != presentationTimeUs) {
+            spectrum.beginSinkBuffer(presentationTimeUs)
+            input = buffer
+            inputTimeUs = presentationTimeUs
+        }
+        val consumed = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        if (consumed) input = null
+        return consumed
+    }
+
+    override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+        if (!spectrum.hasActiveObserver) return super.getCurrentPositionUs(sourceEnded)
+        val epoch = spectrum.presentationClockEpoch()
+        val before = SystemClock.elapsedRealtimeNanos() / 1_000_000.0
+        val position = super.getCurrentPositionUs(sourceEnded)
+        val after = SystemClock.elapsedRealtimeNanos() / 1_000_000.0
+        spectrum.updatePresentationPosition(position, (before + after) * .5, (after - before) * .5, epoch)
+        return position
+    }
+
+    override fun flush() {
+        input = null
+        spectrum.clearPresentationClock()
+        super.flush()
+    }
+
+    override fun reset() {
+        input = null
+        spectrum.clearPresentationClock()
+        super.reset()
+    }
+}
+
+/**
+ * Keeps a failure available to playback policy while an owned automatic recovery stays quiet.
+ * The controller calls this on its serialized playback thread; a ticket owns only one recovery.
+ */
+internal class PlaybackFailureNotices {
+    private val mutableNotice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = mutableNotice.asStateFlow()
+
+    var failure: String? = null
+        private set
+
+    class Ticket internal constructor(internal val failure: String)
+
+    private var recovery: Ticket? = null
+
+    /** A successful/new playback request retires both the failure and all older callbacks. */
+    fun clear() {
+        recovery = null
+        failure = null
+        mutableNotice.value = null
+    }
+
+    /** An explicit pause hides feedback without changing the internal resource-failure policy. */
+    fun dismiss() {
+        recovery = null
+        mutableNotice.value = null
+    }
+
+    fun report(message: String) {
+        recovery = null
+        failure = message
+        mutableNotice.value = message
+    }
+
+    fun beginRecovery(message: String): Ticket {
+        val ticket = Ticket(message)
+        recovery = ticket
+        failure = message
+        mutableNotice.value = null
+        return ticket
+    }
+
+    fun isCurrent(ticket: Ticket): Boolean = recovery === ticket
+
+    /** A final failure is published once, only while the recovery still owns the presentation. */
+    fun finishRecovery(ticket: Ticket, message: String? = null): Boolean {
+        if (!isCurrent(ticket)) return false
+        report(message ?: ticket.failure)
+        return true
+    }
+}
+
+/** Called only when a resolver returned no local playable song. External handoff can be success. */
+internal fun playbackResolutionFailureNotice(
+    message: String?,
+    externalStarted: Boolean,
+    fallback: String,
+): String? = if (externalStarted) null else message?.trim()?.takeIf(String::isNotEmpty) ?: fallback
+
+/** Identity comes from the released player's actual MediaItem, never early UI metadata. */
+internal data class PlaybackRecoveryDuration(val songKey: String, val durationMs: Long)
+
+internal fun playbackRecoveryKnownDuration(
+    songKey: String,
+    released: PlaybackRecoveryDuration?,
+    metadataDurationMs: Long,
+): Long = released?.takeIf { it.songKey == songKey && it.durationMs > 0L }?.durationMs
+    ?: metadataDurationMs.coerceAtLeast(0L)
+
+/** Only the explicit empty-timeline rebuild owns this temporary progress snapshot. */
+internal class PlaybackRecoveryProgress(
+    val songKey: String,
+    private val player: Any,
+    private val request: Long,
+    positionMs: Long,
+    knownDurationMs: Long,
+) {
+    var positionMs = positionMs.coerceAtLeast(0L)
+        private set
+    private var durationMs = knownDurationMs.coerceAtLeast(0L)
+
+    private fun owns(player: Any, request: Long, songKey: String?): Boolean =
+        this.player === player && this.request == request && this.songKey == songKey
+
+    private fun matches(player: Any, request: Long, songKey: String?, mediaKey: String?): Boolean =
+        owns(player, request, songKey) && this.songKey == mediaKey
+
+    /** An in-flight URL keeps its playback intent while a seek changes its install position. */
+    fun seekPending(player: Any, request: Long, songKey: String?, positionMs: Long): Boolean {
+        if (!owns(player, request, songKey)) return false
+        this.positionMs = positionMs.coerceAtLeast(0L)
+        return true
+    }
+
+    fun transition(
+        player: Any,
+        request: Long,
+        songKey: String?,
+        mediaKey: String?,
+        playlistRebuilt: Boolean,
+        mediaDurationMs: Long,
+    ): PlaybackRecoveryProgressSnapshot? {
+        if (!playlistRebuilt || !matches(player, request, songKey, mediaKey)) return null
+        if (mediaDurationMs > 0L) durationMs = mediaDurationMs
+        return PlaybackRecoveryProgressSnapshot(positionMs, durationMs)
+    }
+
+    fun ready(
+        player: Any,
+        request: Long,
+        songKey: String?,
+        mediaKey: String?,
+        mediaPositionMs: Long,
+        mediaDurationMs: Long,
+    ): PlaybackRecoveryProgressSnapshot? {
+        if (!matches(player, request, songKey, mediaKey)) return null
+        if (mediaDurationMs > 0L) durationMs = mediaDurationMs
+        return PlaybackRecoveryProgressSnapshot(
+            mediaPositionMs.coerceAtLeast(0L),
+            durationMs,
+            complete = mediaDurationMs > 0L,
+        )
+    }
+}
+
+internal data class PlaybackRecoveryProgressSnapshot(
+    val positionMs: Long,
+    val durationMs: Long,
+    val complete: Boolean = false,
+)
+
+/** Shared HTTP transport; DefaultDataSource retains content/file/data and other local sources. */
+@UnstableApi
+internal fun playbackDataSourceFactory(context: Context, clients: SongHttpClients): DataSource.Factory =
+    DefaultDataSource.Factory(context, OkHttpDataSource.Factory(clients.playback))
+
+/** Kept only in the live MediaItem; account headers never enter saved queues. */
+internal class PlaybackHttpRequest(val headers: Map<String, String>) {
+    override fun toString(): String = "PlaybackHttpRequest(redacted)"
+}
+
+@UnstableApi
+internal fun playbackMediaSourceFactory(context: Context, clients: SongHttpClients): MediaSource.Factory {
+    val defaults = DefaultMediaSourceFactory(context)
+        .setDataSourceFactory(playbackDataSourceFactory(context, clients))
+    return object : MediaSource.Factory by defaults {
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            val configuration = mediaItem.localConfiguration
+            val transport = configuration?.tag as? PlaybackHttpRequest
+            val cacheKey = configuration?.customCacheKey?.takeIf { it.startsWith(NEIGHBOR_AUDIO_CACHE_KEY_PREFIX) }
+            if (transport == null && cacheKey == null) return defaults.createMediaSource(mediaItem)
+
+            val upstream = if (transport == null) playbackDataSourceFactory(context, clients) else {
+                val client = scopedPlaybackRequestClient(clients, transport.headers.keys)
+                DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client)
+                    .setDefaultRequestProperties(transport.headers))
+            }
+            val source = if (cacheKey == null) upstream else neighborCachedPlaybackSource(context, cacheKey, upstream)
+            return DefaultMediaSourceFactory(context).setDataSourceFactory(source)
+                .createMediaSource(mediaItem)
+        }
+    }
+}
+
+/** Reuse the plugin stream's origin boundaries for reads from an authorized neighbor URL. */
+internal fun scopedPlaybackRequestClient(clients: SongHttpClients, requestHeaderNames: Set<String>): OkHttpClient =
+    clients.playback.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor { chain ->
+            var request = chain.request()
+            var response = chain.proceed(request)
+            var redirects = 0
+            while (response.code in playbackRedirectCodes) {
+                val location = response.header("Location") ?: break
+                val next = request.url.resolve(location) ?: break
+                if (++redirects > 5 || (request.url.isHttps && !next.isHttps)) {
+                    response.close()
+                    throw IOException("音频重定向不可用")
+                }
+                val nextRequest = request.newBuilder().url(next).apply {
+                    if (!sameOrigin(request.url, next)) {
+                        requestHeaderNames.forEach { removeHeader(it) }
+                        removeHeader("Authorization")
+                        removeHeader("Cookie")
+                        removeHeader("Proxy-Authorization")
+                    }
+                }.build()
+                response.close()
+                request = nextRequest
+                response = chain.proceed(request)
+            }
+            response
+        }
+        .build()
+
+private val playbackRedirectCodes = setOf(300, 301, 302, 303, 307, 308)
+
+private fun sameOrigin(first: HttpUrl, second: HttpUrl): Boolean =
+    first.scheme == second.scheme && first.host == second.host && first.port == second.port
+
+internal fun pluginStreamMimeType(type: String?): String? = when (type?.lowercase()) {
+    "mp3" -> MimeTypes.AUDIO_MPEG
+    "flac" -> MimeTypes.AUDIO_FLAC
+    "ogg" -> MimeTypes.AUDIO_OGG
+    "wav" -> MimeTypes.AUDIO_WAV
+    "m4a" -> MimeTypes.AUDIO_MP4
+    "aac" -> MimeTypes.AUDIO_AAC
+    else -> null
+}
+
+/**
+ * One read of each completed PCM frame supplies the original mono average and
+ * independent channels. [onFrame] must consume, not retain, the reused channel
+ * array. No playback buffer is changed and no array is allocated per frame.
+ * Phase-safe rhythm filters operate per channel before combining their powers;
+ * this decoder deliberately does not rectify samples into a synthetic waveform.
+ */
+internal class TimedStereoAnalysisPcmDecoder(
+    private val encoding: VisualPcmEncoding,
+    private val channels: Int,
+    private val rate: Int,
+) {
+    fun interface FrameConsumer {
+        fun onFrame(mono: Float, channels: FloatArray, frame: Long, timeUs: Long)
+    }
+
+    init { require(channels in 1..32 && rate > 0) }
+    private val frameBytes = encoding.bytesPerSample * channels
+    private val partial = ByteArray(frameBytes)
+    private val channelSamples = FloatArray(channels)
+    private var partialSize = 0
+    private var expectedByte = Long.MIN_VALUE
+    private var nextFrame = 0L
+    private var anchorFrame = 0L
+    private var anchorUs = Long.MIN_VALUE
+
+    fun reset() { partialSize = 0; expectedByte = Long.MIN_VALUE; anchorUs = Long.MIN_VALUE }
+
+    fun decode(
+        bytes: ByteArray,
+        size: Int,
+        start: Long,
+        pts: Long,
+        includeChannels: Boolean = true,
+        onFrame: FrameConsumer,
+    ) {
+        require(size in 0..bytes.size && start >= 0L)
+        val packetFrame = start / frameBytes
+        val expectedPts = if (anchorUs == Long.MIN_VALUE) Long.MIN_VALUE else
+            anchorUs + (packetFrame - anchorFrame) * 1_000_000L / rate
+        val clockChanged = (pts == Long.MIN_VALUE) != (anchorUs == Long.MIN_VALUE) ||
+            (pts != Long.MIN_VALUE && expectedPts != Long.MIN_VALUE &&
+                kotlin.math.abs(pts - expectedPts) > maxOf(4L, 2_000_000L / rate))
+        if (expectedByte == Long.MIN_VALUE || start != expectedByte || clockChanged) {
+            reset()
+            nextFrame = (start + frameBytes - 1) / frameBytes
+            anchorFrame = packetFrame
+            anchorUs = pts
+        }
+        expectedByte = start + size
+        var offset = if (partialSize == 0) ((frameBytes - start % frameBytes) % frameBytes).toInt() else 0
+        if (offset >= size) return
+        if (partialSize > 0) {
+            val count = minOf(frameBytes - partialSize, size - offset)
+            bytes.copyInto(partial, partialSize, offset, offset + count)
+            partialSize += count; offset += count
+            if (partialSize == frameBytes) { emit(partial, 0, includeChannels, onFrame); partialSize = 0 }
+        }
+        while (offset + frameBytes <= size) {
+            emit(bytes, offset, includeChannels, onFrame)
+            offset += frameBytes
+        }
+        if (offset < size) { partialSize = size - offset; bytes.copyInto(partial, 0, offset, size) }
+    }
+
+    private fun emit(bytes: ByteArray, start: Int, includeChannels: Boolean, onFrame: FrameConsumer) {
+        var sum = 0f
+        var offset = start
+        for (channel in 0 until channels) {
+            val value = when (encoding) {
+                VisualPcmEncoding.PCM_16 -> {
+                    val signed = (bytes[offset].toInt() and 0xff) or (bytes[offset + 1].toInt() shl 8)
+                    signed / 32768f
+                }
+                VisualPcmEncoding.PCM_FLOAT -> Float.fromBits(
+                    (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8) or
+                        ((bytes[offset + 2].toInt() and 0xff) shl 16) or (bytes[offset + 3].toInt() shl 24),
+                )
+            }
+            val sample = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+            sum += sample
+            if (includeChannels) channelSamples[channel] = sample
+            offset += encoding.bytesPerSample
+        }
+        val frame = nextFrame++
+        val time = if (anchorUs == Long.MIN_VALUE) Long.MIN_VALUE else
+            anchorUs + (frame - anchorFrame) * 1_000_000L / rate
+        onFrame.onFrame(sum / channels, channelSamples, frame, time)
+    }
+}

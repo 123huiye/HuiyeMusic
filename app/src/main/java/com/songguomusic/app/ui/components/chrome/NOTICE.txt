@@ -1,0 +1,4 @@
+Scoped SONG chrome adaptation of Glass Island Android demonstration 1.4.0.
+Controls and material derived from Kyant0/AndroidLiquidGlass tag 2.0.1, Apache License 2.0.
+Copyright the upstream contributors. See LICENSE-APACHE-2.0.txt.
+SONG modifications: isolated chrome-only raw source mapping, transparent-source handling, no outer shadow, existing SONG input/business state retained. No reference artwork, font or demo audio/business state is copied.

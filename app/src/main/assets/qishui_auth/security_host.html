@@ -1,0 +1,151 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <script src="/.__songguo_qishui_auth__/sdk-glue.js"></script>
+  <script>
+    window._SdkGlueInit({
+      self: { aid: 386088, pageId: 24554 },
+      bdms: { aid: 386088, paths: ['/passport'] }
+    });
+
+    function xor5Hex(value) {
+      const bytes = new TextEncoder().encode(String(value));
+      let result = '';
+      for (const byte of bytes) result += (byte ^ 5).toString(16);
+      return result;
+    }
+
+    async function storageStatus() {
+      let usage;
+      let quota;
+      try {
+        const estimate = await navigator.storage.estimate();
+        usage = estimate.usage;
+        quota = estimate.quota;
+      } catch (_) {}
+      let size = 0;
+      try {
+        for (const key in localStorage) {
+          if (Object.prototype.hasOwnProperty.call(localStorage, key)) size += localStorage[key].length;
+        }
+      } catch (_) { size = -1; }
+      return {
+        indexedDB: {
+          idb: typeof indexedDB,
+          open: indexedDB && typeof indexedDB.open,
+          indexedDB: typeof indexedDB,
+          IDBKeyRange: typeof IDBKeyRange,
+          openDatabase: typeof window.openDatabase,
+          isSafari: false,
+          hasFetch: typeof fetch === 'function' && fetch.toString().includes('[native code')
+        },
+        localStorage: { isSupportLStorage: true, size, write: true },
+        storageQuotaStatus: { usage, quota, isPrivate: Boolean(quota && quota < 120000000) }
+      };
+    }
+
+    function webglInfo() {
+      try {
+        const canvas = document.createElement('canvas');
+        const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+        const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
+        return {
+          vendor: gl && gl.getParameter(debug && debug.UNMASKED_VENDOR_WEBGL),
+          renderer: gl && gl.getParameter(debug && debug.UNMASKED_RENDERER_WEBGL)
+        };
+      } catch (_) { return {}; }
+    }
+
+    window.__songguoBrowserInfo = async function () {
+      let permissions = [];
+      try {
+        const permission = await navigator.permissions.query({ name: 'notifications' });
+        permissions = [{ name: 'notifications', state: permission.state }];
+      } catch (_) {}
+      const navigation = performance.getEntries()[0] || {};
+      const info = {
+        hardwareConcurrency: navigator.hardwareConcurrency,
+        webdriver: Boolean(navigator.webdriver || /headless/i.test(navigator.userAgent)),
+        chromedriver: false,
+        shelldriver: false,
+        plugins: navigator.plugins ? navigator.plugins.length : 0,
+        permissions,
+        innerHeight: window.innerHeight,
+        innerWidth: window.innerWidth,
+        outerHeight: window.outerHeight,
+        outerWidth: window.outerWidth,
+        stoargeStatus: await storageStatus(),
+        webgl: webglInfo(),
+        notificationPermission: window.Notification ? Notification.permission : 'none',
+        performance: {
+          timeOrigin: performance.timeOrigin,
+          usedJSHeapSize: performance.memory ? performance.memory.usedJSHeapSize : 'unsupport',
+          navigationTiming: {
+            decodedBodySize: navigation.decodedBodySize,
+            entryType: navigation.entryType,
+            initiatorType: navigation.initiatorType,
+            name: navigation.name,
+            renderBlockingStatus: navigation.renderBlockingStatus,
+            serverTiming: (navigation.serverTiming || []).map(item => item.name).join(','),
+            guleStart: 'none',
+            guleDuration: 'none'
+          }
+        },
+        request_host: 'resources',
+        request_pathname: '/main.asar/main.html',
+        browser: {
+          t: String(Date.now()).split('').reverse().join(''),
+          bit_protocol: 'false',
+          bit_helper: false
+        }
+      };
+      return { encrypted: xor5Hex(JSON.stringify(info)) };
+    };
+
+    window.__songguoGetBrowserInfo = async function (requestId) {
+      try {
+        const result = await window.__songguoBrowserInfo();
+        window.SongguoQishuiBridge.onResult(requestId, JSON.stringify(result));
+      } catch (error) {
+        window.SongguoQishuiBridge.onError(requestId, String(error && error.message || error));
+      }
+    };
+
+    window.__songguoPassportRequest = function (requestId, request) {
+      try {
+        const xhr = new XMLHttpRequest();
+        xhr.open(request.method || 'GET', request.url, true);
+        for (const [name, value] of Object.entries(request.headers || {})) {
+          // Chromium owns these headers. Trying to set either can abort the entire request on
+          // some Android System WebView versions.
+          if (/^(user-agent|referer|origin)$/i.test(name)) continue;
+          try { xhr.setRequestHeader(name, String(value)); } catch (_) {}
+        }
+        xhr.timeout = request.timeout || 30000;
+        xhr.onload = () => window.SongguoQishuiBridge.onResult(requestId, JSON.stringify({
+          status: xhr.status,
+          body: xhr.responseText,
+          responseURL: xhr.responseURL,
+          headers: xhr.getAllResponseHeaders()
+        }));
+        xhr.onerror = () => window.SongguoQishuiBridge.onError(requestId, '汽水登录网络请求失败');
+        xhr.ontimeout = () => window.SongguoQishuiBridge.onError(requestId, '汽水登录网络请求超时');
+        xhr.send(request.body == null ? null : request.body);
+      } catch (error) {
+        window.SongguoQishuiBridge.onError(requestId, String(error && error.message || error));
+      }
+    };
+
+    window.__songguoSecurityReady = function () {
+      return Boolean(
+        window.bdms &&
+        window._sdkGlueVersionMap &&
+        window._sdkGlueVersionMap.bdmsVersion
+      );
+    };
+  </script>
+</head>
+<body></body>
+</html>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- K mark from the bundled kugou_music_logo, drawn without the app icon container. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#1688F2"
+        android:pathData="M7.4,3.2H12.7L11.7,10L17.5,3.2H23.1L15.6,11.7L21.8,20.8H15.7L11.3,14L10.2,20.8H4.9Z" />
+</vector>

@@ -1,0 +1,59 @@
+Network foundation dependencies for SONG 872 / 1.2.734
+
+These published libraries are used without modifying their upstream library source.
+SONG adapts only its own client-role wiring, cancellation call sites and Media3 host factory.
+
+Apache License 2.0 components
+-----------------------------
+The complete Apache License 2.0 is bundled at licenses/media3-LICENSE-APACHE-2.0.txt.
+The official OkHttp 5.5.1, Retrofit 3.0.0 and Okio 3.18.1 LICENSE.txt files are byte-identical to that file.
+
+OkHttp 5.5.1 (com.squareup.okhttp3:okhttp; Android variant okhttp-android)
+Copyright 2019 Square, Inc.
+https://github.com/lysine-dev/okhttp/tree/parent-5.5.1
+https://raw.githubusercontent.com/lysine-dev/okhttp/parent-5.5.1/LICENSE.txt
+
+Retrofit 3.0.0 and official kotlinx.serialization converter 3.0.0
+(com.squareup.retrofit2:retrofit, com.squareup.retrofit2:converter-kotlinx-serialization)
+Copyright 2013 Square, Inc.
+https://github.com/square/retrofit/tree/3.0.0
+https://raw.githubusercontent.com/square/retrofit/3.0.0/LICENSE.txt
+
+Okio 3.18.1 (com.squareup.okio:okio, okio-jvm)
+Copyright 2013 Square, Inc.
+https://github.com/lysine-dev/okio/tree/parent-3.18.1
+https://raw.githubusercontent.com/lysine-dev/okio/parent-3.18.1/LICENSE.txt
+
+kotlinx.serialization 1.8.1 (JSON and core, including JVM variants)
+JetBrains Team / JetBrains s.r.o.; original per-file copyright years remain in upstream source.
+https://github.com/Kotlin/kotlinx.serialization/tree/v1.8.1
+https://raw.githubusercontent.com/Kotlin/kotlinx.serialization/v1.8.1/LICENSE.txt
+
+AndroidX Annotation 1.10.0 (annotation, annotation-jvm)
+The Android Open Source Project.
+https://developer.android.com/jetpack/androidx/releases/annotation#1.10.0
+Its published annotation-jvm JAR retains META-INF/androidx/annotation/annotation/LICENSE.txt.
+
+AndroidX Startup 1.2.0 (startup-runtime)
+The Android Open Source Project.
+https://developer.android.com/jetpack/androidx/releases/startup#1.2.0
+
+AndroidX Media3 1.11.1 includes media3-datasource-okhttp in this integration.
+The Android Open Source Project.
+https://github.com/androidx/media/tree/1.11.1
+Its complete Apache License 2.0 is the shared license referenced above.
+
+OkHttp bundled Public Suffix List data
+-------------------------------------
+The Android OkHttp artifact contains assets/PublicSuffixDatabase.list, generated from the Public Suffix List.
+This data has separate Mozilla Public License 2.0 terms; it is not relabeled Apache-2.0.
+The complete MPL 2.0 is bundled at licenses/network-LICENSE-MPL-2.0.txt.
+Corresponding upstream data source for the OkHttp 5.5.1 tag:
+https://raw.githubusercontent.com/lysine-dev/okhttp/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
+Upstream short NOTICE, retained verbatim below:
+
+Note that public_suffix_list.dat is compiled from The Public Suffix List:
+https://publicsuffix.org/list/public_suffix_list.dat
+
+It is subject to the terms of the Mozilla Public License, v. 2.0:
+https://mozilla.org/MPL/2.0/

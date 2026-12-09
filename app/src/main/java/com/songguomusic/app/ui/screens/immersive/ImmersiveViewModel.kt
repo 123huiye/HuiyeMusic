@@ -1,0 +1,542 @@
+package com.songguomusic.app.ui.screens.immersive
+
+import android.graphics.Bitmap
+import android.content.Context
+import android.os.SystemClock
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.songguomusic.app.data.model.LyricDocument
+import com.songguomusic.app.data.model.MusicSource
+import com.songguomusic.app.data.model.Song
+import com.songguomusic.app.data.prefs.SettingsRepository
+import com.songguomusic.app.data.prefs.MineLayoutRepository
+import com.songguomusic.app.data.prefs.browsingBuiltinSource
+import com.songguomusic.app.data.prefs.browsingPluginId
+import com.songguomusic.app.data.plugins.PluginAppRepository
+import com.songguomusic.app.data.plugins.PluginAppSource
+import com.songguomusic.app.data.remote.NeteaseAccountRepository
+import com.songguomusic.app.data.remote.PlatformAccountRepository
+import com.songguomusic.app.data.remote.PlatformPlaylist
+import com.songguomusic.app.data.remote.neteaseAuthStore
+import com.songguomusic.app.data.remote.platformAccountStore
+import com.songguomusic.app.data.repository.FAVORITES_PLAYLIST_ID
+import com.songguomusic.app.data.repository.LyricsRepository
+import com.songguomusic.app.data.repository.MusicRepository
+import com.songguomusic.app.data.repository.PlaylistRepository
+import com.songguomusic.app.player.PlayerController
+import com.songguomusic.app.visual.emily.EmilyPausedVisualSnapshot
+import com.songguomusic.app.visual.emily.confirmedEmilyPausedVisualSnapshot
+import com.songguomusic.app.ui.screens.player.loadLyricsWithSingleRetry
+import com.songguomusic.app.ui.screens.player.distinctPlaybackLyricsRequests
+import com.songguomusic.app.ui.screens.mine.mergePlaylistOrder
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+
+data class ImmersivePlaylist(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val artwork: String? = null,
+    val localId: Long? = null,
+    val neteaseId: Long? = null,
+    val platform: PlatformPlaylist? = null,
+    val source: MusicSource? = null,
+) {
+    /** Library ordering uses source + playlist id; account-scoped stage identity stays intact. */
+    val libraryOrderKey: String get() = when {
+        localId != null -> "LOCAL:$localId"
+        neteaseId != null -> "NETEASE:$neteaseId"
+        platform != null -> "${platform.source.name}:${platform.id}"
+        else -> key
+    }
+    val sourceLabel: String get() = when (source) {
+        null -> "播放队列"
+        MusicSource.LOCAL -> "本地"
+        MusicSource.PLUGIN -> platform?.platformData?.get("pluginName") ?: source.displayName
+        else -> source.displayName
+    }
+    val sourceKey: String? get() = when (source) {
+        null -> null
+        MusicSource.PLUGIN -> platform?.platformData?.get("pluginId")?.let { "plugin:$it" }
+        else -> "builtin:${source.name}"
+    }
+}
+
+internal val StageOnlineSources = listOf(MusicSource.NETEASE, MusicSource.KUGOU, MusicSource.QQ, MusicSource.QISHUI)
+
+internal fun filterStagePlaylists(playlists: List<ImmersivePlaylist>, selection: String?): List<ImmersivePlaylist> =
+    playlists.filter {
+        if (selection == null) it.source != null && it.source != MusicSource.PLUGIN else it.sourceKey == selection
+    }
+
+internal fun orderStagePlaylists(playlists: List<ImmersivePlaylist>, savedOrder: List<String>): List<ImmersivePlaylist> {
+    val byKey = playlists.associateBy { it.libraryOrderKey }
+    return mergePlaylistOrder(savedOrder, byKey.keys.toList()).mapNotNull(byKey::get)
+}
+
+/** Focus only; never reorder. Restored older sessions have a label but no stable playlist id. */
+internal fun playingStagePlaylistIndex(catalog: List<ImmersivePlaylist>, source: MusicSource?,
+    queueLabel: String, playlistKey: String?): Int {
+    val exact = playlistKey?.let { key -> catalog.indexOfFirst { it.libraryOrderKey == key && it.source == source } } ?: -1
+    if (exact >= 0) return exact
+    val matches = catalog.indices.filter { catalog[it].source == source && catalog[it].title == queueLabel && queueLabel.isNotBlank() }
+    return matches.singleOrNull() ?: -1
+}
+
+internal fun stageCatalogNeedsRefresh(nowMs: Long, loadedAtMs: Long?): Boolean =
+    loadedAtMs == null || nowMs < loadedAtMs || nowMs - loadedAtMs >= 300_000L
+
+data class StagePlaylistDetail(
+    val playlist: ImmersivePlaylist,
+    val songs: List<Song> = emptyList(),
+    val loading: Boolean = true,
+    val error: String? = null,
+)
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class ImmersiveViewModel @Inject constructor(
+    private val player: PlayerController,
+    private val lyricsRepository: LyricsRepository,
+    private val local: PlaylistRepository,
+    private val music: MusicRepository,
+    private val netease: NeteaseAccountRepository,
+    private val platforms: PlatformAccountRepository,
+    private val plugins: PluginAppRepository,
+    mineLayout: MineLayoutRepository,
+    private val settings: SettingsRepository,
+    internal val emilyHttpClient: okhttp3.OkHttpClient,
+    @ApplicationContext private val context: Context,
+) : ViewModel() {
+    private val _shelfPreference = MutableStateFlow<Boolean?>(null)
+    val shelfPreference = _shelfPreference.asStateFlow()
+    init {
+        viewModelScope.launch {
+            val saved = settings.immersiveShelfOpen.first()
+            if (_shelfPreference.value == null) _shelfPreference.value = saved
+        }
+    }
+
+    fun setShelfPreference(open: Boolean) {
+        _shelfPreference.value = open
+        viewModelScope.launch { settings.setImmersiveShelfOpen(open) }
+    }
+    val queueSource = player.queueSource
+    val queuePlaylistKey = player.queuePlaylistKey
+    val song = player.currentSong
+    val playing = player.isPlaying
+    val position = player.positionMs
+    val queue = player.queue
+    val playbackError = player.playbackError
+    val features = player.spectrumProcessor.energyFeatures
+    // Read-only adapters: the Emily presentation never creates or controls a player.
+    internal val emilyPlayer get() = player.player
+    internal val emilySpectrum get() = player.spectrumProcessor
+    private fun neteaseAnalysisStamp(prefs: Preferences): String? =
+        prefs[stringPreferencesKey("cookie_ciphertext")]?.takeIf(String::isNotBlank)?.let { encrypted ->
+            analysisScopeDigest(encrypted, prefs[stringPreferencesKey("profile_json")])
+        }
+    private fun platformAnalysisKey(source: MusicSource) = stringPreferencesKey(when (source) {
+        MusicSource.QQ -> "qq_cookie_encrypted"
+        MusicSource.KUGOU -> "kugou_cookie_encrypted"
+        MusicSource.QISHUI -> "qishui_cookie_encrypted"
+        else -> error("Unsupported analysis source")
+    })
+    private fun platformAnalysisStamp(prefs: Preferences, source: MusicSource): String? =
+        prefs[platformAnalysisKey(source)]?.takeIf(String::isNotBlank)?.let { analysisScopeDigest(it) }
+    private val neteaseAnalysisScope = fencedAnalysisScopes("NETEASE",
+        context.neteaseAuthStore.data.map(::neteaseAnalysisStamp), { netease.session },
+        { neteaseAnalysisStamp(context.neteaseAuthStore.data.first()) }) { session, stamp ->
+        val profile = session?.profile
+        val deadline = if (profile?.svipActive == true) profile.svipExpireTime.takeIf { it > 0 } ?: 0L else Long.MAX_VALUE
+        analysisSourceScope("NETEASE", stamp, profile?.userId?.takeIf { it > 0 }?.toString(),
+            loggedIn = !session?.cookie.isNullOrBlank(), rightsKnown = profile?.svipKnown == true && profile.vipType >= 0,
+            rightsTag = "${profile?.vipType}:${profile?.svipKnown}:${profile?.svipActive}:${profile?.svipExpireTime}",
+            rightsDeadlineMs = deadline)
+    }
+    private fun platformAnalysisScope(source: MusicSource) = fencedAnalysisScopes(source.name,
+        context.platformAccountStore.data.map { platformAnalysisStamp(it, source) }, { platforms.session(source) },
+        { platformAnalysisStamp(context.platformAccountStore.data.first(), source) }) { session, stamp ->
+        analysisSourceScope(source.name, stamp, session?.userId,
+            loggedIn = session?.loggedIn == true && session.source == source,
+            rightsKnown = session?.vipKnown == true && session.vipType >= 0,
+            rightsTag = "${session?.vipKnown}:${session?.vipType}:${session?.writeReady}")
+    }
+    // Optional analysis identity only. Store/session failures cannot alter the original player/catalog.
+    private val analysisAuthorityTracker = EmilyAnalysisAuthorityTracker()
+    internal val emilyAnalysisAuthority = combine(neteaseAnalysisScope,
+        platformAnalysisScope(MusicSource.KUGOU), platformAnalysisScope(MusicSource.QQ),
+        platformAnalysisScope(MusicSource.QISHUI)) { n, k, q, s ->
+        analysisAuthorityTracker.update(listOf(n, k, q, s))
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L),
+        com.songguomusic.app.visual.emily.EmilyAnalysisAuthority(
+            com.songguomusic.app.visual.emily.EmilyAnalysisAuthority.nextEpoch(), emptySet()))
+    /** A confirmed song/clock can outlive the timeline and remain valid while its URL is resolving. */
+    internal fun emilyPausedVisualSnapshot(expectedSongKey: String): EmilyPausedVisualSnapshot? {
+        val current = player.currentSong.value
+        return confirmedEmilyPausedVisualSnapshot(
+            currentSongKey = current?.stableKey,
+            expectedSongKey = expectedSongKey,
+            positionMs = player.positionMs.value,
+            durationMs = player.durationMs.value.takeIf { it > 0L } ?: current?.durationMs ?: 0L,
+            controllerPlayIntent = player.isPlaying.value,
+        )
+    }
+    val emilySettings = settings.emilyVisualSettings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L),
+        com.songguomusic.app.data.prefs.EmilyVisualSettings())
+    private val active = MutableStateFlow(false)
+    private val foreground = MutableStateFlow(false)
+    private val stageVisited = MutableStateFlow(false)
+    private val shelf = MutableStateFlow(false)
+    val lyricsLoading = MutableStateFlow(true)
+    val lyrics = active
+        .flatMapLatest { enabled ->
+            if (!enabled) {
+                lyricsLoading.value = false
+                flowOf(null)
+            } else {
+                song.distinctPlaybackLyricsRequests().flatMapLatest { current ->
+                    flow<LyricDocument?> {
+                        emit(null)
+                        lyricsLoading.value = current != null
+                        try {
+                            if (current != null) emit(loadLyricsWithSingleRetry(current.source) {
+                                lyricsRepository.loadLyrics(
+                                    current,
+                                    preserveEmptyCues = true,
+                                    includeWordTimings = true,
+                                    preferNativeWordLines = true,
+                                )
+                            })
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { emit(null) }
+                        finally { lyricsLoading.value = false }
+                    }
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), null)
+    val translation = settings.showLyricsTranslation.stateIn(viewModelScope, SharingStarted.WhileSubscribed(60_000L), true)
+    val lyricOffset = settings.lyricsOffsetMs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(60_000L), 0L)
+    private val accounts = combine(netease.session, platforms.session(MusicSource.KUGOU),
+        platforms.session(MusicSource.QQ), platforms.session(MusicSource.QISHUI)) { n, k, q, s ->
+        buildMap {
+            n?.let { put(MusicSource.NETEASE, it.profile.userId.toString()) }
+            listOf(k, q, s).forEach { session ->
+                if (session?.loggedIn == true) put(session.source, session.userId)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    private data class StageBrowsingSelection(val key: String?)
+    private val browsingSelection = mineLayout.sourceSwitcherSelection
+        .map(::StageBrowsingSelection).stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val selectedSource = browsingSelection.map { it?.key }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
+    private val localCatalog = combine(local.playlists, local.playlistSongCounts, local.favoriteIds) { lists, counts, favorites ->
+        listOf(ImmersivePlaylist("local:$FAVORITES_PLAYLIST_ID", "我喜欢的音乐", "${favorites.size} 首",
+            localId = FAVORITES_PLAYLIST_ID, source = MusicSource.LOCAL)) + lists.map {
+            ImmersivePlaylist("local:${it.id}", it.name, "${counts[it.id] ?: 0} 首",
+                localId = it.id, source = MusicSource.LOCAL)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), emptyList())
+    private val remoteCatalog = MutableStateFlow<Map<MusicSource, CachedStageCatalog>>(emptyMap())
+    private val pluginCatalog = MutableStateFlow<CachedPluginCatalog?>(null)
+    private val storedCatalog = combine(accounts, localCatalog, remoteCatalog) { users, localLists, remote ->
+        localLists + StageOnlineSources.flatMap { source ->
+            remote[source]?.takeIf { it.accountId == users[source] }?.playlists.orEmpty()
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), emptyList())
+    val catalog = combine(storedCatalog, pluginCatalog, browsingSelection, plugins.activeSource, mineLayout.playlistOrder) {
+            lists, cachedPlugin, selected, livePlugin, order ->
+        val visible = when {
+            selected == null -> emptyList()
+            browsingPluginId(selected.key) != null -> cachedPlugin
+                ?.takeIf { it.matches(livePlugin) && "plugin:${livePlugin?.id}" == selected.key }
+                ?.playlists.orEmpty()
+            else -> filterStagePlaylists(lists, selected.key)
+        }
+        orderStagePlaylists(visible, order)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+    private val stageArtworkCache = StageArtworkCache<Bitmap>(isUsable = { !it.isRecycled && it.width > 0 && it.height > 0 })
+    internal val stageArtwork = stageArtworkCache.entries
+    val catalogLoading = MutableStateFlow(false)
+    val catalogRestored = MutableStateFlow(false)
+    val detail = MutableStateFlow<StagePlaylistDetail?>(null)
+    private var detailJob: Job? = null
+    private var detailGeneration = 0L
+
+    init {
+        // Restore confirmed repository snapshots while Home is visible. Network refresh stays
+        // tied to the visible shelf; account changes invalidate retained data immediately.
+        viewModelScope.launch {
+            accounts.collectLatest { users ->
+                catalogRestored.value = false
+                remoteCatalog.update { cache -> cache.filter { (source, entry) -> entry.accountId == users[source] } }
+                try {
+                    coroutineScope {
+                        users.filterValues { it.isNotBlank() }.forEach { (source, accountId) -> launch {
+                            catalogRead {
+                                if (source == MusicSource.NETEASE) netease.restoreCachedPlaylists()
+                                else platforms.restoreCachedPlaylists(source)
+                                val cached = if (source == MusicSource.NETEASE)
+                                    netease.playlistCatalog.value.map { neteasePlaylist(it, accountId) }
+                                else platforms.playlistCatalog.value[source].orEmpty().map { platformPlaylist(it, accountId) }
+                                if (accounts.value[source] == accountId) remoteCatalog.update { existing ->
+                                    if (existing[source]?.accountId == accountId) existing
+                                    else existing + (source to CachedStageCatalog(accountId, 0L, cached))
+                                }
+                            }
+                        } }
+                    }
+                } finally { catalogRestored.value = true }
+            }
+        }
+        viewModelScope.launch {
+            // The retained background still uses its original real energy response.
+            // Emily's independent PCM lease feeds its own unchanged WebAudio DSP.
+            combine(foreground, stageVisited, playing) { visible, visited, running -> visible && visited && running }
+                .distinctUntilChanged().collect { player.spectrumProcessor.setAnalysisEnabled(it) }
+        }
+        viewModelScope.launch {
+            combine(active, shelf, accounts, browsingSelection, plugins.activeSource) { a, s, users, selected, plugin ->
+                CatalogRequest(a, s, users, selected, plugin)
+            }.collectLatest { request ->
+                remoteCatalog.update { cached -> cached.filter { (source, entry) -> entry.accountId == request.users[source] } }
+                if (!request.active) {
+                    catalogLoading.value = false
+                    closeDetail()
+                    return@collectLatest
+                }
+                // Hidden shelves retain account-bound metadata. Do not reconstruct every card on toggle.
+                if (!request.shelfOpen) {
+                    catalogLoading.value = false
+                    return@collectLatest
+                }
+                val selection = request.selected ?: return@collectLatest
+                val pluginId = browsingPluginId(selection.key)
+                if (pluginId != null) {
+                    val source = request.plugin?.takeIf { it.id == pluginId }
+                    if (source != null) {
+                        catalogLoading.value = pluginCatalog.value?.matches(source) != true
+                        try {
+                            catalogRead {
+                                val list = plugins.playlistDirectory(source).map { platformPlaylist(it, source.scope) }
+                                if (browsingSelection.value == selection && source == plugins.activeSource.value) {
+                                    pluginCatalog.value = CachedPluginCatalog(source, list)
+                                }
+                            }
+                        } finally { catalogLoading.value = false }
+                    } else catalogLoading.value = false
+                    return@collectLatest
+                }
+                val builtin = browsingBuiltinSource(selection.key)
+                val refresh = StageOnlineSources.filter { source ->
+                    (builtin == null || source == builtin) && !request.users[source].isNullOrBlank() &&
+                        stageCatalogNeedsRefresh(SystemClock.elapsedRealtime(), remoteCatalog.value[source]?.loadedAtMs)
+                }
+                catalogLoading.value = refresh.isNotEmpty()
+                try {
+                    coroutineScope { refresh.forEach { source -> launch {
+                        val accountId = request.users.getValue(source)
+                        catalogRead {
+                            val loaded = if (source == MusicSource.NETEASE) {
+                                netease.restoreCachedPlaylists()
+                                netease.loadPlaylists().map { neteasePlaylist(it, accountId) }
+                            } else {
+                                platforms.restoreCachedPlaylists(source)
+                                platforms.loadPlaylists(source).filter { it.source == source }.map { platformPlaylist(it, accountId) }
+                            }
+                            if (accounts.value[source] == accountId) {
+                                remoteCatalog.update { it + (source to CachedStageCatalog(accountId, SystemClock.elapsedRealtime(), loaded)) }
+                            }
+                        }
+                    } } }
+                } finally { catalogLoading.value = false }
+            }
+        }
+        // Repository rename/delete/favorite updates remain authoritative while the shelf is hidden.
+        viewModelScope.launch {
+            combine(netease.playlistCatalog, platforms.playlistCatalog, accounts) { n, p, users -> Triple(n, p, users) }
+                .collect { (n, p, users) ->
+                    remoteCatalog.update { cache -> cache.mapValues { (source, entry) ->
+                        if (entry.accountId != users[source]) entry else entry.copy(playlists =
+                            if (source == MusicSource.NETEASE) n.map { neteasePlaylist(it, entry.accountId) }
+                            else p[source].orEmpty().filter { it.source == source }.map { platformPlaylist(it, entry.accountId) })
+                    } }
+                }
+        }
+        viewModelScope.launch {
+            catalog.collect {
+                detail.value?.playlist?.let { if (!isCurrentPlaylist(it)) closeDetail() }
+            }
+        }
+        viewModelScope.launch {
+            merge(accounts.map { Unit }, localCatalog.map { Unit }, remoteCatalog.map { Unit },
+                browsingSelection.map { Unit }, pluginCatalog.map { Unit }, plugins.activeSource.map { Unit }, netease.playlistCatalog.map { Unit },
+                platforms.playlistCatalog.map { Unit }).collect { stageArtworkCache.retain(::isCurrentStageArtwork) }
+        }
+    }
+
+    private fun neteasePlaylist(item: com.songguomusic.app.data.remote.RemotePlaylist, accountId: String) =
+        ImmersivePlaylist("netease:$accountId:${item.id}", item.name, "${item.trackCount} 首", item.coverUrl,
+            neteaseId = item.id, source = MusicSource.NETEASE)
+
+    private fun platformPlaylist(item: PlatformPlaylist, accountId: String) =
+        ImmersivePlaylist("${item.source.name}:$accountId:${item.id}", item.name,
+            "${item.trackCount} 首", item.artworkUrl, platform = item, source = item.source)
+
+    private fun currentPluginPlaylists(selection: String?): List<ImmersivePlaylist> {
+        val plugin = plugins.activeSource.value ?: return emptyList()
+        if (browsingPluginId(selection) != plugin.id) return emptyList()
+        return pluginCatalog.value?.takeIf { it.matches(plugin) }?.playlists.orEmpty()
+    }
+
+    private fun isCurrentPlaylist(item: ImmersivePlaylist): Boolean {
+        val selected = browsingSelection.value ?: return false
+        val source = item.source ?: return false
+        if (selected.key != null && selected.key != item.sourceKey) return false
+        return when (source) {
+            MusicSource.PLUGIN -> currentPluginPlaylists(selected.key).any { it.key == item.key }
+            MusicSource.LOCAL -> localCatalog.value.any { it.key == item.key }
+            else -> remoteCatalog.value[source]?.takeIf { it.accountId == accounts.value[source] }
+                ?.playlists?.any { it.key == item.key && it.source == source } == true
+        }
+    }
+
+    // Validate reads and late completions against current typed account/catalog state. The
+    // combined display catalog can briefly lag an account or cover-address change.
+    private fun currentStageArtworkPlaylist(key: String): ImmersivePlaylist? {
+        val selection = browsingSelection.value ?: return null
+        if (browsingPluginId(selection.key) != null) return currentPluginPlaylists(selection.key).firstOrNull { it.key == key }
+        val selected = browsingBuiltinSource(selection.key)
+        if (selected == null || selected == MusicSource.LOCAL) {
+            localCatalog.value.firstOrNull { it.key == key && it.source == MusicSource.LOCAL }?.let { return it }
+        }
+        for (source in StageOnlineSources) {
+            if (selected != null && selected != source) continue
+            val current = remoteCatalog.value[source]?.takeIf { it.accountId == accounts.value[source] } ?: continue
+            val confirmed = current.playlists.firstOrNull { it.key == key && it.source == source } ?: continue
+            // Repository metadata is authoritative even before the combined display list updates.
+            val latest = if (source == MusicSource.NETEASE)
+                netease.playlistCatalog.value.firstOrNull { it.id == confirmed.neteaseId }?.let { neteasePlaylist(it, current.accountId) }
+            else platforms.playlistCatalog.value[source].orEmpty().firstOrNull { it.id == confirmed.platform?.id && it.source == source }
+                ?.let { platformPlaylist(it, current.accountId) }
+            if (latest?.key == key) return latest
+        }
+        return null
+    }
+
+    private fun isCurrentStageArtwork(identity: StageArtworkIdentity): Boolean {
+        val current = currentStageArtworkPlaylist(identity.playlistKey) ?: return false
+        return identity.requestSize == StageArtworkRequestSize && current.artwork == identity.artworkUri
+    }
+
+    internal fun matchingStageArtwork(item: ImmersivePlaylist): Bitmap? =
+        stageArtworkIdentity(item, currentStageArtworkPlaylist(item.key))?.let(stageArtworkCache::matching)
+
+    internal fun retainStageArtworkWindow(window: List<ImmersivePlaylist>) {
+        val identities = window.mapNotNull { stageArtworkIdentity(it, currentStageArtworkPlaylist(it.key)) }.toSet()
+        stageArtworkCache.retain { it in identities && isCurrentStageArtwork(it) }
+    }
+
+    internal suspend fun loadStageCardArtwork(item: ImmersivePlaylist, load: suspend () -> Bitmap?) {
+        val identity = stageArtworkIdentity(item, currentStageArtworkPlaylist(item.key)) ?: return
+        stageArtworkCache.loadIfMissing(identity, ::isCurrentStageArtwork, load)
+    }
+
+    private suspend fun catalogRead(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Retain the last confirmed catalog when an individual source cannot be read.
+        }
+    }
+
+    fun setActive(value: Boolean) {
+        active.value = value
+        if (value) stageVisited.value = true
+        updateAnalysis()
+        if (!value) closeDetail()
+    }
+    fun setForeground(value: Boolean) {
+        foreground.value = value
+        updateAnalysis()
+    }
+    private fun updateAnalysis() {
+        // Keep the small PCM observer warm across foreground navigation, never the GPU
+        // loop. Pausing, backgrounding, or disposing the session still stops observation.
+        player.spectrumProcessor.setAnalysisEnabled(foreground.value && stageVisited.value && playing.value)
+    }
+    fun setShelfOpen(value: Boolean) {
+        shelf.value = value
+        if (!value) closeDetail()
+    }
+    fun openDetail(item: ImmersivePlaylist) {
+        if (!active.value || !shelf.value || !isCurrentPlaylist(item)) return
+        closeDetail()
+        if (item.source == MusicSource.QISHUI) {
+            detail.value = StagePlaylistDetail(item, loading = false, error = "汽水音乐暂不支持在应用内读取歌单歌曲")
+            return
+        }
+        val generation = detailGeneration
+        detail.value = StagePlaylistDetail(item)
+        detailJob = viewModelScope.launch {
+            try {
+                val songs = when {
+                    item.localId != null -> {
+                        val ids = local.observeSongIds(item.localId).first()
+                        if (ids.isEmpty()) emptyList() else {
+                            val byId = music.loadSongs().associateBy { it.id }
+                            ids.mapNotNull(byId::get)
+                        }
+                    }
+                    item.neteaseId != null -> netease.loadPlaylistSongs(item.neteaseId).second
+                    item.source == MusicSource.PLUGIN && item.platform != null -> plugins.playlistSongs(item.platform)
+                    item.platform != null -> platforms.loadPlaylistSongs(item.platform).second
+                    else -> emptyList()
+                }
+                if (generation == detailGeneration && isCurrentPlaylist(item)) {
+                    detail.value = StagePlaylistDetail(item, songs, loading = false)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (generation == detailGeneration) detail.value = StagePlaylistDetail(item, loading = false,
+                    error = if (e is SecurityException) "请先到音乐库允许读取本地音乐" else "歌单暂时无法读取，请重试")
+            }
+        }
+    }
+    fun closeDetail() { detailGeneration++; detailJob?.cancel(); detailJob = null; detail.value = null }
+    fun playDetail(index: Int) {
+        if (!active.value || !shelf.value) return
+        val current = detail.value ?: return
+        if (index !in current.songs.indices || !isCurrentPlaylist(current.playlist)) return
+        player.playQueue(current.songs, index, source = current.playlist.title,
+            playlistKey = current.playlist.libraryOrderKey, playlistArtworkUrl = current.playlist.artwork)
+        closeDetail()
+    }
+    override fun onCleared() { stageArtworkCache.clear(); player.spectrumProcessor.setAnalysisEnabled(false); super.onCleared() }
+
+    private data class CatalogRequest(
+        val active: Boolean,
+        val shelfOpen: Boolean,
+        val users: Map<MusicSource, String>,
+        val selected: StageBrowsingSelection?,
+        val plugin: PluginAppSource?,
+    )
+    private data class CachedStageCatalog(val accountId: String, val loadedAtMs: Long, val playlists: List<ImmersivePlaylist>)
+    private data class CachedPluginCatalog(val source: PluginAppSource, val playlists: List<ImmersivePlaylist>) {
+        fun matches(current: PluginAppSource?): Boolean = current != null && source.id == current.id &&
+            source.scope == current.scope && source.contentHash == current.contentHash &&
+            source.liveScopeForCache() == current.liveScopeForCache()
+    }
+}

@@ -1,0 +1,28 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Local configuration & private credentials (never commit)
+local.properties
+.private/
+*.keystore
+*.jks
+*.p12
+*.pem
+keystore.properties
+private-playback-accounts.json
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+.codex-work/
+releases/

@@ -1,0 +1,401 @@
+package com.songguomusic.app.player
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.Context
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.media3.common.HeartRating
+import androidx.media3.common.Player
+import androidx.media3.common.Rating
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaNotification
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaStyleNotificationHelper
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionError
+import com.songguomusic.app.MainActivity
+import com.songguomusic.app.R
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.combine
+import javax.inject.Inject
+
+/**
+ * 前台媒体服务：系统通知栏 / 锁屏 / 蓝牙按键都由它接管。
+ */
+@UnstableApi
+@AndroidEntryPoint
+class PlaybackService : MediaSessionService() {
+
+    companion object {
+        private const val ADD_FAVORITE = "com.songguomusic.app.ADD_FAVORITE"
+        private const val REMOVE_FAVORITE = "com.songguomusic.app.REMOVE_FAVORITE"
+    }
+
+    @Inject
+    lateinit var playerController: PlayerController
+
+    @Inject
+    lateinit var favorites: MediaSessionFavorites
+
+    private var mediaSession: MediaSession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var favoriteState = SystemFavoriteState(null, false)
+    private var favoriteChanging = false
+    private var onlineTransitionGrace: Job? = null
+    private var releaseOnlineTransitionGrace = false
+    private val artworkNotificationHandler = Handler(Looper.getMainLooper())
+    private var pendingArtworkNotificationSession: MediaSession? = null
+    private val addFavoriteCommand = SessionCommand(ADD_FAVORITE, Bundle.EMPTY)
+    private val removeFavoriteCommand = SessionCommand(REMOVE_FAVORITE, Bundle.EMPTY)
+
+    override fun onCreate() {
+        super.onCreate()
+        playerController.playbackServiceAttached = true
+        setListener(object : MediaSessionService.Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                playerController.onPlaybackServiceStartRejected()
+            }
+        })
+        setMediaNotificationProvider(ArtworkNotificationProvider(
+            SongMediaNotificationProvider(this), ::refreshNotificationAfterArtwork,
+        ))
+        // Media3 1.11 otherwise keeps paused/ended playback foreground for ten minutes.
+        // Preserve SONG's own online-transition grace and focus-interruption hold instead.
+        setForegroundServiceTimeoutMs(0L)
+        // Match the former notification contract: a stopped/failed idle player is hidden.
+        setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
+        val sessionPlayer = MediaSessionPlayer(playerController)
+        val session = MediaSession.Builder(this, sessionPlayer)
+            .setCallback(SessionCallback())
+            .setCustomLayout(favoriteButtons())
+            .setSessionActivity(
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    Intent(this, MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+            .build()
+        mediaSession = session
+        // App playback starts this service directly, without a MediaController connection.
+        // Register explicitly so Media3 observes the player and owns the media notification.
+        addSession(session)
+        serviceScope.launch {
+            combine(playerController.onlineTransitionPending, playerController.interruptionResumePending) { _, _ -> Unit }
+                .drop(1).collect {
+                try {
+                    triggerNotificationUpdate()
+                } catch (error: IllegalStateException) {
+                    if (android.os.Build.VERSION.SDK_INT < 31 || error !is android.app.ForegroundServiceStartNotAllowedException) throw error
+                    playerController.onPlaybackServiceStartRejected()
+                }
+            }
+        }
+        serviceScope.launch {
+            favorites.observe(playerController.currentSong).collect {
+                favoriteState = it
+                sessionPlayer.updateFavoriteState(it)
+                session.setCustomLayout(favoriteButtons())
+            }
+        }
+    }
+
+    /**
+     * Meet the foreground-start deadline even before Media3's internal controller connects.
+     * Use the SAME media notification ID/channel/session, never a separate ordinary notice.
+     * Subsequent starts must not overwrite a real media notification with a placeholder.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A sticky restart after process death is not a user request to start playback.
+        // Restore metadata on the next app open instead of promoting an idle service from
+        // the background (Android 12+ rejects it, causing a second crash after native death).
+        if (intent == null && !isPlaybackOngoing) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        return guardedPlaybackServiceStart(onRejected = {
+            playerController.onPlaybackServiceStartRejected()
+            stopSelfResult(startId)
+        }) {
+        val session = mediaSession
+        if (session != null && !isPlaybackOngoing) {
+            startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, buildStartingNotification(session))
+        }
+        // Media3 also starts this service when it posts a foreground notification. Calling
+        // onUpdateNotification here would start it again and form an unbounded notify/start
+        // loop (including a new custom-action PendingIntent each time). Registered player
+        // events and the internal controller's initial connection perform the real updates.
+        super.onStartCommand(intent, flags, startId)
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        mediaSession
+
+    override fun dump(fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
+        super.dump(fd, writer, args)
+        // No URL, account, song title or credentials; capture a fault without opening Main.
+        writer.println("SONG_PLAYBACK_RUNTIME " + playerController.describePlaybackRuntime())
+    }
+
+    override fun onUpdateNotificationAsync(
+        session: MediaSession, startInForegroundRequired: Boolean,
+    ): ListenableFuture<Void?> {
+        // Online queues resolve one URL at a time. Do not tear down an already-running FGS
+        // between the old item's ENDED and the next item's BUFFERING/READY notification.
+        // Otherwise Android can reject the next background start while the screen is locked.
+        if (!releaseOnlineTransitionGrace && retainForegroundForOnlineTransition(
+                isPlaybackOngoing, session.player.playWhenReady, session.player.playbackState,
+                playerController.currentSong.value?.isLocal == false,
+                playerController.onlineTransitionPending.value,
+            )) {
+            if (onlineTransitionGrace == null) onlineTransitionGrace = serviceScope.launch {
+                delay(30_000)
+                onlineTransitionGrace = null
+                // A failed/hung URL resolution must not retain the foreground indefinitely.
+                // Media3 1.11 owns notification work through its async callback. Trigger the
+                // normal pipeline, bypassing this hold once so it can demote the old service.
+                releaseOnlineTransitionGrace = true
+                try {
+                    triggerNotificationUpdate()
+                } finally {
+                    releaseOnlineTransitionGrace = false
+                }
+            }
+            return Futures.immediateFuture(null)
+        }
+        onlineTransitionGrace?.cancel()
+        onlineTransitionGrace = null
+        // Focus loss is an interruption of ongoing playback, not an explicit user pause.
+        // Demoting here lets the OS stop this idle service while the other app remains open,
+        // destroying both the player and its resume request before the interruption finishes.
+        return super.onUpdateNotificationAsync(session, requiresPlaybackForeground(
+            requested = startInForegroundRequired,
+            playWhenReady = session.player.playWhenReady,
+            playbackState = session.player.playbackState,
+            interruptionPending = playerController.interruptionResumePending.value,
+        ))
+    }
+
+    /** Rebuild current artwork through the same live-state foreground policy as player events. */
+    private fun refreshNotificationAfterArtwork(session: MediaSession) {
+        if (mediaSession !== session || !isSessionAdded(session) || pendingArtworkNotificationSession === session) return
+        pendingArtworkNotificationSession = session
+        artworkNotificationHandler.post {
+            if (pendingArtworkNotificationSession !== session) return@post
+            pendingArtworkNotificationSession = null
+            if (mediaSession === session && isSessionAdded(session)) triggerNotificationUpdate()
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = playerController.player
+        if (!player.playWhenReady ||
+            player.mediaItemCount == 0 ||
+            player.playbackState == Player.STATE_ENDED
+        ) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        pendingArtworkNotificationSession = null
+        artworkNotificationHandler.removeCallbacksAndMessages(null)
+        playerController.playbackServiceAttached = false
+        serviceScope.cancel()
+        mediaSession?.release()
+        mediaSession = null
+        playerController.releasePlayer()
+        super.onDestroy()
+    }
+
+    private fun buildStartingNotification(session: MediaSession): Notification {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(
+                DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID,
+                "播放",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+        )
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val song = playerController.currentSong.value
+        return NotificationCompat.Builder(this, DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(song?.title ?: getString(R.string.app_name))
+            .setContentText(song?.displayArtist)
+            .setContentIntent(contentIntent)
+            .setStyle(MediaStyleNotificationHelper.MediaStyle(session))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun favoriteButtons(): List<CommandButton> = listOf(
+        CommandButton.Builder(if (favoriteState.liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+            .setSessionCommand(if (favoriteState.liked) removeFavoriteCommand else addFavoriteCommand)
+            .setCustomIconResId(if (favoriteState.liked) R.drawable.ic_notification_favorite_filled
+                else R.drawable.ic_notification_favorite_outline)
+            .setDisplayName(if (favoriteState.liked) "取消收藏" else "收藏")
+            .setEnabled(favoriteState.songKey != null)
+            .build()
+    )
+
+    private inner class SessionCallback : MediaSession.Callback {
+        private fun mayChangeFavorite(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
+            controller.isTrusted || controller.packageName == packageName || session.isMediaNotificationController(controller)
+
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .remove(SessionCommand.COMMAND_CODE_SESSION_SET_RATING)
+            if (mayChangeFavorite(session, controller)) {
+                commands.add(addFavoriteCommand).add(removeFavoriteCommand)
+                    .add(SessionCommand.COMMAND_CODE_SESSION_SET_RATING)
+            }
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands.build())
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession, controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand, args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            val target = when (customCommand.customAction) {
+                ADD_FAVORITE -> true
+                REMOVE_FAVORITE -> false
+                else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
+            return setFavorite(target)
+        }
+
+        override fun onSetRating(
+            session: MediaSession, controller: MediaSession.ControllerInfo,
+            mediaId: String, rating: Rating,
+        ): ListenableFuture<SessionResult> = setRatedFavorite(session, controller, mediaId, rating)
+
+        override fun onSetRating(
+            session: MediaSession, controller: MediaSession.ControllerInfo,
+            rating: Rating,
+        ): ListenableFuture<SessionResult> =
+            setRatedFavorite(session, controller, session.player.currentMediaItem?.mediaId, rating)
+
+        private fun setRatedFavorite(
+            session: MediaSession, controller: MediaSession.ControllerInfo,
+            mediaId: String?, rating: Rating,
+        ): ListenableFuture<SessionResult> {
+            if (!mayChangeFavorite(session, controller)) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+            }
+            if (rating !is HeartRating) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
+            if (!rating.isRated) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+            }
+            if (!isCurrentSystemFavoriteRatingRequest(
+                    mediaId, session.player.currentMediaItem?.mediaId,
+                    playerController.currentSong.value?.stableKey, favoriteState.songKey,
+                )) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+            }
+            return setFavorite(rating.isHeart)
+        }
+
+        private fun setFavorite(target: Boolean): ListenableFuture<SessionResult> {
+            val song = playerController.currentSong.value
+            if (song == null || song.stableKey != favoriteState.songKey || favoriteChanging) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+            }
+            if (favoriteState.liked == target) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            val result = SettableFuture.create<SessionResult>()
+            favoriteChanging = true
+            serviceScope.launch {
+                try {
+                    favorites.setLiked(song, target)
+                    result.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                } catch (cancelled: CancellationException) {
+                    result.cancel(false)
+                    throw cancelled
+                } catch (_: Exception) {
+                    result.set(SessionResult(SessionError.ERROR_UNKNOWN))
+                } finally {
+                    favoriteChanging = false
+                }
+            }.invokeOnCompletion { if (!result.isDone) result.cancel(false) }
+            return result
+        }
+    }
+}
+
+internal fun retainForegroundForOnlineTransition(
+    alreadyForeground: Boolean, playWhenReady: Boolean, state: Int, online: Boolean,
+    replacementPending: Boolean = false,
+): Boolean = alreadyForeground && online &&
+    (replacementPending || (playWhenReady && (state == Player.STATE_ENDED || state == Player.STATE_IDLE)))
+
+/** Prefer the live playback intent when the internal notification controller is one event behind. */
+internal fun requiresPlaybackForeground(
+    requested: Boolean, playWhenReady: Boolean, playbackState: Int, interruptionPending: Boolean,
+): Boolean = requested || interruptionPending ||
+    (playWhenReady && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING))
+
+/** Keep asynchronous artwork refreshes inside the service's foreground policy. */
+@UnstableApi
+internal class ArtworkNotificationProvider(
+    private val delegate: MediaNotification.Provider,
+    private val onArtworkReady: (MediaSession) -> Unit,
+) : MediaNotification.Provider by delegate {
+    override fun createNotification(
+        mediaSession: MediaSession,
+        mediaButtonPreferences: ImmutableList<CommandButton>,
+        actionFactory: MediaNotification.ActionFactory,
+        onNotificationChangedCallback: MediaNotification.Provider.Callback,
+    ): MediaNotification = delegate.createNotification(mediaSession, mediaButtonPreferences, actionFactory) {
+        onArtworkReady(mediaSession)
+    }
+}
+
+/** Legacy notification actions: heart, previous, play/pause, next. Android 13+ uses session actions. */
+@UnstableApi
+private class SongMediaNotificationProvider(context: Context) : DefaultMediaNotificationProvider(context) {
+    override fun getMediaButtons(
+        session: MediaSession, playerCommands: Player.Commands,
+        customLayout: ImmutableList<CommandButton>, showPauseButton: Boolean,
+    ): ImmutableList<CommandButton> {
+        val buttons = super.getMediaButtons(session, playerCommands, customLayout, showPauseButton)
+        return ImmutableList.copyOf(buttons.filter { it.sessionCommand != null } + buttons.filter { it.sessionCommand == null })
+    }
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Authored pearl palette. Its four apertures reveal the actual glass below. -->
+    <path android:fillType="evenOdd"
+        android:pathData="M12,2.5C6.7,2.5 2.5,6.5 2.5,11.8C2.5,17.2 6.7,21.5 12,21.5C13.9,21.5 15,20.3 15,18.8C15,18 14.5,17.5 14.5,16.8C14.5,15.8 15.3,15 16.5,15H18C20.3,15 21.5,13.5 21.5,11.2C21.5,6.4 17.2,2.5 12,2.5ZM7.1,8.7a1.35,1.35 0,1 0,0 2.7a1.35,1.35 0,1 0,0 -2.7ZM10.8,5.55a1.35,1.35 0,1 0,0 2.7a1.35,1.35 0,1 0,0 -2.7ZM15.8,6.15a1.35,1.35 0,1 0,0 2.7a1.35,1.35 0,1 0,0 -2.7ZM7.3,13.6a1.5,1.5 0,1 0,0 3a1.5,1.5 0,1 0,0 -3Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="5" android:startY="3" android:endX="18" android:endY="22"
+                android:startColor="#FFFFFFFF" android:centerColor="#FFF6F1E6" android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M4.2,10.5C4.9,6.9 7.7,4.3 11,4.1"
+        android:fillColor="#00000000" android:strokeWidth="0.65" android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:startX="4" android:startY="5" android:endX="11" android:endY="9"
+                android:startColor="#D9FFFFFF" android:endColor="#00FFFFFF" />
+        </aapt:attr>
+    </path>
+</vector>

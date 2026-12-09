@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Rounded shield outline with pearl gradient matching existing Soft Liquid settings icons. -->
+    <path
+        android:pathData="M12,2.6L4.6,5.7V11.3C4.6,16.1 7.8,20.2 12,21.5C16.2,20.2 19.4,16.1 19.4,11.3V5.7L12,2.6Z"
+        android:fillColor="#00000000"
+        android:strokeWidth="2.35"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="5"
+                android:startY="3"
+                android:endX="19"
+                android:endY="21"
+                android:startColor="#FFFFFFFF"
+                android:centerColor="#FFF6F1E6"
+                android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M12,8.2V12.6"
+        android:fillColor="#00000000"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="11"
+                android:startY="8"
+                android:endX="13"
+                android:endY="13"
+                android:startColor="#FFFFFFFF"
+                android:centerColor="#FFF6F1E6"
+                android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M12,16.1A1.25,1.25 0,1 1,12 13.6A1.25,1.25 0,1 1,12 16.1Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="11"
+                android:startY="13.5"
+                android:endX="13"
+                android:endY="16.2"
+                android:startColor="#FFFFFFFF"
+                android:centerColor="#FFF6F1E6"
+                android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+</vector>

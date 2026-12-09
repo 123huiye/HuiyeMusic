@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The square artwork occupies the central 68% of the adaptive layer.
+     Its edges extend through the outer 16% on each side for launcher motion. -->
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/song_launcher_glass_pinecone"
+    android:gravity="fill"
+    android:filter="true" />

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">松果SONG</string>
+    <string name="tab_library">音乐库</string>
+    <string name="tab_songs">歌曲</string>
+    <string name="tab_albums">专辑</string>
+    <string name="tab_artists">歌手</string>
+    <string name="permission_title">需要音乐文件访问权限</string>
+    <string name="permission_desc">松果SONG 需要读取手机中的音乐文件，才能为你播放本地音乐。\n\n我们不会上传或收集你的任何文件。</string>
+    <string name="permission_grant">授予权限</string>
+    <string name="no_music_found">没有找到本地音乐\n请确认手机里存有音乐文件</string>
+    <string name="favorites_only">只看收藏</string>
+    <string name="empty_favorites">还没有收藏的歌曲</string>
+    <string name="no_lyrics">暂无歌词</string>
+    <string name="lyrics_loading">歌词加载中…</string>
+    <string name="no_lyrics_hint">没有找到这首歌的歌词\n已自动尝试可用的在线歌词源</string>
+    <string name="lyrics_settings">歌词设置</string>
+    <string name="lyrics_timing">歌词同步</string>
+    <string name="lyrics_font_size">歌词字号</string>
+    <string name="lyrics_timing_fast_compact">快 %1$.1fs</string>
+    <string name="lyrics_timing_slow_compact">慢 %1$.1fs</string>
+    <string name="lyrics_timing_zero_compact">同步</string>
+    <string name="lyrics_timing_decrease">歌词延后 0.5 秒</string>
+    <string name="lyrics_timing_increase">歌词提前 0.5 秒</string>
+    <string name="lyrics_timing_reset">重置歌词同步</string>
+    <string name="lyrics_font_decrease">减小歌词字号</string>
+    <string name="lyrics_font_increase">增大歌词字号</string>
+    <string name="lyrics_translation_enable">开启歌词翻译</string>
+    <string name="lyrics_translation_disable">关闭歌词翻译</string>
+    <string name="minus_symbol">−</string>
+    <string name="plus_symbol">+</string>
+    <string name="lyrics_font_decrease_glyph">T−</string>
+    <string name="lyrics_font_increase_glyph">T+</string>
+    <string name="reset">重置</string>
+    <string name="refresh">重新扫描</string>
+    <string name="back">返回</string>
+    <string name="play_mode">播放模式</string>
+
+    <!-- 首页 -->
+    <string name="my_favorites">我喜欢的音乐</string>
+    <string name="play_all">播放全部</string>
+    <string name="shuffle_all">随机播放</string>
+
+    <!-- 我的 -->
+    <string name="playlist_count">%1$d 首</string>
+    <string name="new_playlist">新建歌单</string>
+    <string name="playlist_name_hint">歌单名称</string>
+    <string name="delete">删除</string>
+
+    <!-- 歌曲操作 -->
+    <string name="favorite">收藏</string>
+    <string name="remove_favorite">取消收藏</string>
+    <string name="add_to_playlist">添加到歌单</string>
+    <string name="select_playlist">选择歌单</string>
+    <string name="refresh_playlist">刷新歌单</string>
+    <string name="remove_from_playlist">从歌单移除</string>
+    <string name="create_and_add">创建并添加</string>
+    <string name="empty_playlist">歌单还是空的\n去音乐库点歌曲右侧的 ⋮ 添加进来吧</string>
+
+    <!-- 播放页 -->
+    <string name="queue_title">播放列表</string>
+    <string name="playing_from">播放自</string>
+</resources>

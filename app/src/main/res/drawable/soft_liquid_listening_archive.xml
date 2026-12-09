@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Collected music memories: two rounded spines and a book with a cut-out note. -->
+    <path android:pathData="M3.5,7C2.8,7 2.3,7.5 2.3,8.2V19.8C2.3,20.5 2.8,21 3.5,21C4.2,21 4.7,20.5 4.7,19.8V8.2C4.7,7.5 4.2,7 3.5,7ZM7.1,4.6C6.4,4.6 5.9,5.1 5.9,5.8V19.8C5.9,20.5 6.4,21 7.1,21C7.8,21 8.3,20.5 8.3,19.8V5.8C8.3,5.1 7.8,4.6 7.1,4.6Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="3" android:startY="5" android:endX="9" android:endY="22"
+                android:startColor="#FFFFFFFF" android:centerColor="#FFF6F1E6" android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+    <path android:fillType="evenOdd"
+        android:pathData="M12.3,2.5H18.8C20.3,2.5 21.5,3.7 21.5,5.2V18.8C21.5,20.3 20.3,21.5 18.8,21.5H12.3C10.8,21.5 9.6,20.3 9.6,18.8V5.2C9.6,3.7 10.8,2.5 12.3,2.5ZM16,6.9C16,6.5 16.3,6.2 16.7,6.2H18.5V8.1H17.6V14.5C17.6,16.1 16.3,17.2 14.7,17.2C13.2,17.2 12.1,16.3 12.1,15.1C12.1,13.8 13.4,12.8 14.9,12.8C15.3,12.8 15.7,12.9 16,13Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="11" android:startY="3" android:endX="21" android:endY="23"
+                android:startColor="#FFFFFFFF" android:centerColor="#FFF6F1E6" android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- A native-size record in the existing pearl material, with a transparent spindle hole. -->
+    <path android:fillType="evenOdd"
+        android:pathData="M12,2.5A9.5,9.5 0,1 1,12,21.5A9.5,9.5 0,1 1,12,2.5ZM12,10.3A1.7,1.7 0,1 0,12,13.7A1.7,1.7 0,1 0,12,10.3Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="4" android:startY="3" android:endX="21" android:endY="23"
+                android:startColor="#FFFFFFFF" android:centerColor="#FFF6F1E6" android:endColor="#FFB9A99B" />
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#00000000" android:strokeColor="#66A99B8D" android:strokeWidth="0.7"
+        android:pathData="M12,6.6A5.4,5.4 0,1 1,12,17.4A5.4,5.4 0,1 1,12,6.6Z" />
+    <path android:fillColor="#00000000" android:strokeColor="#B3FFFFFF" android:strokeWidth="0.9"
+        android:strokeLineCap="round" android:pathData="M5.1,10.3C5.8,7.3 8,5.3 10.7,4.9" />
+</vector>
