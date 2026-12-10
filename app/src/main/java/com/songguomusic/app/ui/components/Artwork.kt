@@ -995,13 +995,10 @@ private fun ImmersiveArtworkPainterLayer(
     // cover. Including the base in the alpha group makes completion continuous as well.
     Box(modifier = Modifier.fillMaxSize().then(transitionAlphaModifier).background(background)) {
         val backgroundPainter = artwork.backgroundPainter ?: artwork.painter
-        val backgroundBlurModifier = if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && artwork.backgroundPainter == null
-        ) {
-            Modifier.blur(32.dp)
-        } else {
-            Modifier
-        }
+        // 全屏 RenderEffect 模糊每帧都要重算，是整机掉帧的头号开销（尤其滑动/切歌时）。
+        // 派生背景（`backgroundPainter`）本身就是离屏算好的模糊图，命中它就完全不需要实时模糊；
+        // 命中不到时改用「放大裁切 + 后续深色渐变」，观感差异极小但帧开销归零。
+        val backgroundBlurModifier = Modifier
 
         // Layer 1: one heavy, slightly enlarged Crop supplies color and texture to the full screen.
         // It is darkened only gently here; the independent player black gradient is drawn later.
@@ -1013,8 +1010,8 @@ private fun ImmersiveArtworkPainterLayer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = 1.12f
-                    scaleY = 1.12f
+                    scaleX = if (artwork.backgroundPainter == null) 1.28f else 1.12f
+                    scaleY = if (artwork.backgroundPainter == null) 1.28f else 1.12f
                 }
                 .then(backgroundBlurModifier),
         )

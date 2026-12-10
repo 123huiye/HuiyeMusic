@@ -80,9 +80,12 @@ import com.songguomusic.app.ui.screens.home.ListeningCardPalette
 internal const val HomeAccountsSourceKey = "home:music-accounts"
 
 private sealed interface HomeAccountLoginPage {
+    data object NeteaseChoice : HomeAccountLoginPage
     data object Netease : HomeAccountLoginPage
+    data object NeteasePhone : HomeAccountLoginPage
     data object QqChoice : HomeAccountLoginPage
     data object KugouChoice : HomeAccountLoginPage
+    data object KugouPhone : HomeAccountLoginPage
     data class PlatformQr(val type: PlatformQrLoginType) : HomeAccountLoginPage
 }
 
@@ -183,6 +186,13 @@ private fun HomeAccountsWindow(
     val savedKugouEditions by viewModel.savedKugouEditions.collectAsStateWithLifecycle()
     val activeKugouSession by viewModel.kugouSession.collectAsStateWithLifecycle()
     val savedKugouStatus by viewModel.savedKugouStatus.collectAsStateWithLifecycle()
+    val showNeteasePhone = loginPage == HomeAccountLoginPage.NeteasePhone
+    val neteasePhoneStatus = if (showNeteasePhone) viewModel.neteasePhoneStatus.collectAsStateWithLifecycle().value else ""
+    val neteasePhoneBusy = if (showNeteasePhone) viewModel.neteasePhoneBusy.collectAsStateWithLifecycle().value else false
+    val showKugouPhone = loginPage == HomeAccountLoginPage.KugouPhone
+    val kugouPhoneStatus = if (showKugouPhone) viewModel.kugouPhoneStatus.collectAsStateWithLifecycle().value else ""
+    val kugouPhoneBusy = if (showKugouPhone) viewModel.kugouPhoneBusy.collectAsStateWithLifecycle().value else false
+    val kugouPhoneAccounts = if (showKugouPhone) viewModel.kugouPhoneAccounts.collectAsStateWithLifecycle().value else emptyList()
     val sourceListState = rememberSaveableStateHolder()
     var ownsNeteaseLogin by remember { mutableStateOf(false) }
     var ownsPlatformLogin by remember { mutableStateOf(false) }
@@ -232,6 +242,11 @@ private fun HomeAccountsWindow(
             ownsNeteaseLogin = false
         }
     }
+    LaunchedEffect(showNeteasePhone, neteasePhoneStatus, neteaseSession) {
+        if (showNeteasePhone && neteasePhoneStatus == "登录成功") {
+            loginPage = null
+        }
+    }
     LaunchedEffect(platformQrType, platformTicket, platformStatus, qqSession, kugouSession, qishuiSession) {
         if (platformQrType != null && platformTicket == null && platformStatus == "登录成功") {
             loginPage = null
@@ -248,9 +263,12 @@ private fun HomeAccountsWindow(
             null -> return false
             HomeAccountLoginPage.Netease -> {
                 cancelOwnedLogins()
-                loginPage = null
+                loginPage = HomeAccountLoginPage.NeteaseChoice
             }
+            HomeAccountLoginPage.NeteaseChoice -> loginPage = null
+            HomeAccountLoginPage.NeteasePhone -> loginPage = HomeAccountLoginPage.NeteaseChoice
             HomeAccountLoginPage.QqChoice, HomeAccountLoginPage.KugouChoice -> loginPage = null
+            HomeAccountLoginPage.KugouPhone -> loginPage = HomeAccountLoginPage.KugouChoice
             is HomeAccountLoginPage.PlatformQr -> {
                 cancelOwnedLogins()
                 loginPage = when (page.type) {
@@ -275,11 +293,7 @@ private fun HomeAccountsWindow(
     }
     val onLogin: (MusicSource) -> Unit = { source ->
         when (source) {
-            MusicSource.NETEASE -> {
-                loginPage = HomeAccountLoginPage.Netease
-                ownsNeteaseLogin = true
-                viewModel.startNeteaseLogin()
-            }
+            MusicSource.NETEASE -> loginPage = HomeAccountLoginPage.NeteaseChoice
             MusicSource.QQ -> loginPage = HomeAccountLoginPage.QqChoice
             MusicSource.KUGOU -> {
                 viewModel.clearSavedKugouStatus()
@@ -389,6 +403,24 @@ private fun HomeAccountsWindow(
                                                 onBackStateChanged = { sourceOwnsBack = it },
                                             )
                                         }
+                                        HomeAccountLoginPage.NeteaseChoice -> NeteaseLoginChoiceContent(
+                                            onQrLogin = {
+                                                if (current) {
+                                                    loginPage = HomeAccountLoginPage.Netease
+                                                    ownsNeteaseLogin = true
+                                                    viewModel.startNeteaseLogin()
+                                                }
+                                            },
+                                            onPhoneLogin = { if (current) loginPage = HomeAccountLoginPage.NeteasePhone },
+                                            onDismiss = back,
+                                        )
+                                        HomeAccountLoginPage.NeteasePhone -> NeteasePhoneLoginContent(
+                                            status = neteasePhoneStatus,
+                                            busy = neteasePhoneBusy,
+                                            onSendCode = { if (current) viewModel.sendNeteaseSmsCode(it) },
+                                            onSubmit = { mobile, code -> if (current) viewModel.loginNeteaseBySms(mobile, code) },
+                                            onDismiss = back,
+                                        )
                                         HomeAccountLoginPage.Netease -> ModularNeteaseLoginContent(
                                             ticket = loginTicket,
                                             status = loginStatus,
@@ -408,6 +440,17 @@ private fun HomeAccountsWindow(
                                                 if (current) viewModel.useSavedKugouEdition(edition) {
                                                     if (loginPage == HomeAccountLoginPage.KugouChoice) loginPage = null
                                                 }
+                                            },
+                                            onPhoneLogin = { if (current) loginPage = HomeAccountLoginPage.KugouPhone },
+                                            onDismiss = back,
+                                        )
+                                        HomeAccountLoginPage.KugouPhone -> KugouPhoneLoginContent(
+                                            status = kugouPhoneStatus,
+                                            busy = kugouPhoneBusy,
+                                            accounts = kugouPhoneAccounts,
+                                            onSendCode = { if (current) viewModel.sendKugouSmsCode(it) },
+                                            onSubmit = { mobile, code, userid ->
+                                                if (current) viewModel.loginKugouBySms(mobile, code, userid)
                                             },
                                             onDismiss = back,
                                         )

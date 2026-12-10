@@ -23,7 +23,10 @@ class KugouCookiesTest {
             val wire = requestFields(kugouRequestCookie(stored))
             assertEquals("42", wire["KugooID"])
             assertEquals("sample+key==", wire["t"])
-            assertEquals("device", wire["mid"])
+            // mid 一律由 dfid 现算（时音 derive_device_identity），旧 cookie 里的 KG_MID 必须被覆盖。
+            val expectedMid = com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.calcNewMid("registered")
+            assertEquals(expectedMid, wire["mid"])
+            assertEquals(expectedMid, wire["kg_mid"])
             assertEquals("registered", wire["dfid"])
             assertFalse(wire.keys.any { it in setOf("nickname", "pic", "signature") })
         }
@@ -44,7 +47,13 @@ class KugouCookiesTest {
             assertEquals(compound, wire["KuGoo"])
             assertEquals(auth.token, wire["token"])
             assertEquals(auth.token, wire["t"])
-            assertTrue(auth.mid.matches(Regex("[a-f0-9]{32}")))
+            // dfid 缺省为 "-"，mid 是 md5(dfid) 的十进制，uuid 是 md5(dfid+mid)。
+            assertEquals("-", auth.dfid)
+            assertTrue(auth.mid.matches(Regex("[0-9]+")))
+            assertEquals(
+                com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.md5("-" + auth.mid),
+                auth.uuid,
+            )
             assertEquals(auth.mid, wire["kg_mid"])
             assertEquals("-", wire["kg_dfid"])
             assertFalse(wire.containsKey(KugouClientEdition.CookieKey))

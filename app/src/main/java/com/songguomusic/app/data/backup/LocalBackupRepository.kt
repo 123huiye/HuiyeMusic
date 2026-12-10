@@ -312,7 +312,7 @@ class LocalBackupRepository @Inject constructor(
     }
 
     internal fun validate(backup: LocalBackup) {
-        require(backup.format in 1..3) { "请更新松果SONG后恢复此备份" }
+        require(backup.format in 1..3) { "请更新Huiyemuisc后恢复此备份" }
         BackupCodec.validateContents(backup)
         require(backup.preferences.keys == BackupInstaller.stores.toSet()) { "备份数据不完整" }
         backup.preferences.forEach { (store, values) ->

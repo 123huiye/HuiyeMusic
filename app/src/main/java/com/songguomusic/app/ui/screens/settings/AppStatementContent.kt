@@ -47,7 +47,7 @@ internal data class AppStatementSection(
 internal val AppStatementSections: List<AppStatementSection> = listOf(
     AppStatementSection(
         title = "仅供学习与技术交流",
-        body = "松果 SONG 为个人开源项目，仅用于学习与技术交流，非任何音乐平台的官方客户端。",
+        body = "Huiyemuisc 为个人项目，仅用于学习与技术交流，非任何音乐平台的官方客户端，也不隶属于任何音乐平台或公司。",
     ),
     AppStatementSection(
         title = "不提供音频资源",
@@ -55,15 +55,15 @@ internal val AppStatementSections: List<AppStatementSection> = listOf(
     ),
     AppStatementSection(
         title = "不破解会员与付费限制",
-        body = "不内置任何破解会员、绕过付费或盗版下载功能；播放、歌单、收藏与歌词均依赖你本人的平台账号权益或本地音频。",
+        body = "不内置任何破解会员、绕过付费或盗版下载功能；播放、歌单、收藏与歌词均依赖你本人的平台账号权益或本地音频。请遵守各平台的服务条款与版权规则。",
     ),
     AppStatementSection(
         title = "全部数据仅存本机",
         body = "账号会话、聆听记录、歌单收藏与个人设置均仅保存在你的设备本地，不上传任何远程服务器。",
     ),
     AppStatementSection(
-        title = "免费开源 · 收费防骗提示",
-        body = "本项目基于 GNU GPL-3.0 协议完全免费开源，没有任何付费版、激活码、VIP 破解版或付费群。任何渠道收费售卖、改皮倒卖或假借本项目名义收费的行为均非本人所为，请勿上当受骗。",
+        title = "开源协议与上游来源",
+        body = "Huiyemuisc 基于松果 SONG（SongTuT666/Songguo-SONG，GNU GPL-3.0）二次开发，界面与交互沿用其实现，酷狗概念版登录与数据接口另行重写。按 GPL-3.0 要求，本项目同样以 GPL-3.0 发布，并保留上游版权与许可声明；再分发时不得移除这些声明。",
     ),
     AppStatementSection(
         title = "开源引用与致谢",

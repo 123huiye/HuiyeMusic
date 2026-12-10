@@ -165,6 +165,14 @@ sealed interface QrLoginResult {
     data class Failed(val message: String) : QrLoginResult
 }
 
+/** 读取上游 JSON 里的整型字段（酷狗/网易云同一字段既可能给数字也可能给字符串）。 */
+private fun JsonObject.intField(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()
+
+/** 读取上游 JSON 里的非空文本字段。 */
+private fun JsonObject.textField(key: String): String? =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+
 /** 网易云账号边界：二维码登录、Keystore 加密会话、账号歌单与歌单曲目。 */
 @Singleton
 class NeteaseAccountRepository @Inject constructor(
@@ -364,6 +372,35 @@ class NeteaseAccountRepository @Inject constructor(
             }
             else -> QrLoginResult.Failed(body.message.ifBlank { "登录失败（${body.code}）" })
         }
+    }
+
+    /**
+     * 发送手机短信验证码（网易云 web 端手机号登录同款：`/weapi/sms/captcha`）。
+     * 失败直接抛出带平台文案的异常，交给 UI 显示。
+     */
+    suspend fun sendLoginSmsCode(cellphone: String) {
+        val root = cryptoClient.sendSmsCaptcha(cellphone.trim())
+        val code = root.intField("code") ?: -1
+        if (code != 200) {
+            error(root.textField("message") ?: "验证码发送失败（$code）")
+        }
+    }
+
+    /**
+     * 手机号 + 短信验证码登录：`/weapi/login/cellphone`，成功后复用扫码登录同一套会话写入。
+     */
+    suspend fun loginBySmsCode(cellphone: String, captcha: String): QrLoginResult {
+        val (root, setCookies) = cryptoClient.loginByCellphone(cellphone.trim(), captcha.trim())
+        val code = root.intField("code") ?: -1
+        if (code != 200) {
+            return QrLoginResult.Failed(root.textField("message") ?: "登录失败（$code）")
+        }
+        val cookie = extractCookie(root.textField("cookie").orEmpty(), setCookies)
+        if (cookie.isBlank()) return QrLoginResult.Failed("登录成功，但没有收到账号凭证")
+        val profile = fetchProfile(cookie) ?: return QrLoginResult.Failed("登录成功，账号资料仍在同步，请稍后重试")
+        if (profile.userId <= 0) return QrLoginResult.Failed("登录成功，账号资料仍在同步，请稍后重试")
+        saveSession(cookie, refreshProfileSvip(cookie, profile))
+        return QrLoginResult.Success(profile)
     }
 
     suspend fun validateStoredSession(): Boolean {
@@ -1770,6 +1807,36 @@ private class NeteaseCryptoClient(
         QrCheckEnvelope(json.decodeFromString(response.first), response.second)
     }
 
+    /** 发送短信验证码（web 端手机号登录同款接口）。 */
+    suspend fun sendSmsCaptcha(cellphone: String): JsonObject = withContext(Dispatchers.IO) {
+        val (body, _) = weapiPostRaw(
+            path = "/api/sms/captcha",
+            sessionCookie = "",
+            payload = buildJsonObject {
+                put("cellphone", JsonPrimitive(cellphone))
+                put("ctcode", JsonPrimitive("86"))
+            },
+        )
+        json.parseToJsonElement(body) as? JsonObject ?: error("网易云验证码接口返回异常")
+    }
+
+    /** 手机号 + 短信验证码登录，返回响应体与 `Set-Cookie`。 */
+    suspend fun loginByCellphone(cellphone: String, captcha: String): Pair<JsonObject, List<String>> =
+        withContext(Dispatchers.IO) {
+            val (body, cookies) = weapiPostRaw(
+                path = "/api/login/cellphone",
+                sessionCookie = "",
+                payload = buildJsonObject {
+                    put("phone", JsonPrimitive(cellphone))
+                    put("countrycode", JsonPrimitive("86"))
+                    put("captcha", JsonPrimitive(captcha))
+                    put("rememberLogin", JsonPrimitive("true"))
+                },
+            )
+            val root = json.parseToJsonElement(body) as? JsonObject ?: error("网易云登录接口返回异常")
+            root to cookies
+        }
+
     suspend fun setSongLiked(cookie: String, songId: Long, liked: Boolean): NeteaseMutationResponse =
         withContext(Dispatchers.IO) {
             val body = weapiPost(
@@ -2033,7 +2100,15 @@ private class NeteaseCryptoClient(
         }
     }
 
-    private fun weapiPost(path: String, sessionCookie: String, payload: JsonObject): String {
+    private fun weapiPost(path: String, sessionCookie: String, payload: JsonObject): String =
+        weapiPostRaw(path, sessionCookie, payload).first
+
+    /** 同 [weapiPost]，但把 `Set-Cookie` 一并返回：手机验证码登录必须靠它拿会话。 */
+    private fun weapiPostRaw(
+        path: String,
+        sessionCookie: String,
+        payload: JsonObject,
+    ): Pair<String, List<String>> {
         val cookies = parseCookie(sessionCookie)
         val csrf = cookies["__csrf"].orEmpty()
         val data = buildJsonObject {
@@ -2071,7 +2146,7 @@ private class NeteaseCryptoClient(
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful || body.isBlank()) error("网易云账号写入接口异常（${response.code}）")
-            return body
+            return body to response.headers("Set-Cookie")
         }
     }
 

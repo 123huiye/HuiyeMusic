@@ -23,7 +23,22 @@ internal fun decodeKugouCookieValue(value: String): String {
     return URLDecoder.decode(strayPercent.replace(value, "%25").replace("+", "%2B"), "UTF-8")
 }
 
-internal class KugouAuth(val userId: String, val token: String, val mid: String, val dfid: String, val edition: KugouClientEdition)
+/**
+ * 一次酷狗请求所需的账号 + 设备身份。
+ *
+ * [mid]/[uuid] 必须由 [dfid] 现算（mid = md5(dfid) 十进制，uuid = md5(dfid+mid)），
+ * 与时音 `KgSession::derive_device_identity` 一致。松果旧实现把 mid 从 userid 派生、
+ * uuid 写死 "-"，两次下发互相矛盾，会被酷狗风控判成假设备 —— 表现为登录成功但
+ * 歌单/推荐全空。
+ */
+internal class KugouAuth(
+    val userId: String,
+    val token: String,
+    val mid: String,
+    val dfid: String,
+    val uuid: String,
+    val edition: KugouClientEdition,
+)
 
 private fun kugouIdentity(fields: Map<String, String>, requireAccount: Boolean): KugouAuth {
     val webCookie = fields["KuGoo"] ?: fields["kugou"] ?: fields["Kugou"]
@@ -32,10 +47,11 @@ private fun kugouIdentity(fields: Map<String, String>, requireAccount: Boolean):
         ?: web["KugooID"] ?: web["kugouID"] ?: web["userid"] ?: web["uid"]).orEmpty().filter(Char::isDigit)
     val token = (fields["token"] ?: fields["Token"] ?: fields["t"] ?: fields["T"] ?: web["t"] ?: web["token"]).orEmpty()
     if (requireAccount) check(userId.isNotBlank() && token.isNotBlank()) { "酷狗登录缺少 userid/token" }
-    val mid = fields["kg_mid"] ?: fields["KG_MID"] ?: fields["KUGOU_API_MID"] ?: fields["mid"]
-        ?: userId.takeIf(String::isNotEmpty)?.let { "songguo-kugou:$it".encodeUtf8().md5().hex() }.orEmpty()
-    val dfid = fields["kg_dfid"] ?: fields["KG_DFID"] ?: fields["dfid"] ?: fields["DFID"] ?: "-"
-    return KugouAuth(userId, token, mid, dfid, KugouClientEdition.fromStoredValue(fields[KugouClientEdition.CookieKey]))
+    val dfid = (fields["kg_dfid"] ?: fields["KG_DFID"] ?: fields["dfid"] ?: fields["DFID"] ?: "-")
+        .ifBlank { "-" }
+    val mid = com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.calcNewMid(dfid)
+    val uuid = com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.md5(dfid + mid)
+    return KugouAuth(userId, token, mid, dfid, uuid, KugouClientEdition.fromStoredValue(fields[KugouClientEdition.CookieKey]))
 }
 
 internal fun kugouAuth(cookie: String): KugouAuth = kugouIdentity(cookieMap(cookie), requireAccount = true)
@@ -51,7 +67,9 @@ private fun kugouSessionFields(cookie: String, requireAccount: Boolean): Map<Str
     }
     addAliases(auth.userId, "userid", "KugooID")
     addAliases(auth.token, "token", "t")
-    addAliases(auth.mid, "kg_mid", "mid")
+    // mid 一律由 dfid 现算，必须覆盖旧 cookie 里的 KG_MID，否则 header/参数与 cookie 会自相矛盾。
+    fields["kg_mid"] = auth.mid
+    fields["mid"] = auth.mid
     addAliases(auth.dfid, "kg_dfid", "dfid")
     return fields
 }

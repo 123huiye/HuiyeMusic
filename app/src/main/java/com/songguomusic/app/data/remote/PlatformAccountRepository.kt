@@ -36,6 +36,10 @@ import com.songguomusic.app.data.plugins.PluginAppRepository
 import com.songguomusic.app.data.plugins.PluginAppSource
 import com.songguomusic.app.data.model.PlaybackQuality
 import com.songguomusic.app.data.model.Song
+import com.songguomusic.app.data.remote.kugou.KugouLiteCrypto
+import com.songguomusic.app.data.remote.kugou.KugouLiteRequest
+import com.songguomusic.app.data.remote.kugou.KugouLiteSession
+import com.songguomusic.app.data.remote.kugou.KugouLiteTransport
 import com.songguomusic.app.util.KeyedRequestLanes
 import com.songguomusic.app.util.RecentAccessIndex
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -348,6 +352,9 @@ class PlatformAccountRepository @Inject constructor(
     private val albumCollectionWriteClient = client.newBuilder()
         .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false)
         .authenticator(okhttp3.Authenticator.NONE).proxyAuthenticator(okhttp3.Authenticator.NONE).build()
+
+    /** 概念版协议传输层（会话身份/签名/header 与时音逐项对齐）。 */
+    private val kugouLiteTransport = KugouLiteTransport(client, json)
     private object Keys {
         val QQ = stringPreferencesKey("qq_cookie_encrypted")
         val KUGOU = stringPreferencesKey("kugou_cookie_encrypted")
@@ -789,7 +796,7 @@ class PlatformAccountRepository @Inject constructor(
         val now = System.currentTimeMillis().div(1000).toString()
         val size = limit.coerceIn(1, 100)
         val params = linkedMapOf(
-            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to "-", "appid" to auth.edition.appId,
+            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to auth.uuid, "appid" to auth.edition.appId,
             "clientver" to auth.edition.clientVersion, "clienttime" to now, "token" to auth.token, "userid" to auth.userId,
             "keyword" to query.trim(), "page" to (offset.coerceAtLeast(0).toLong() / size + 1L).toString(),
             "pagesize" to size.toString(), "platform" to "AndroidFilter", "iscorrection" to "1",
@@ -811,9 +818,29 @@ class PlatformAccountRepository @Inject constructor(
         return root
     }
 
+    /**
+     * 酷狗歌曲搜索：网关 `/v3/search/song`（x-router complexsearch）。
+     *
+     * 时音 `search_raw` 同款参数；未登录时用匿名会话（userid=0/token 空）也能搜，
+     * 只是 VIP 歌曲拿不到播放地址。
+     */
+    internal suspend fun searchKugouSongs(query: String, page: Int, pageSize: Int): JsonObject {
+        val cookie = cookieOrNull(MusicSource.KUGOU).orEmpty()
+        val session = if (cookie.isNotBlank()) KugouLiteSession.fromCookies(cookieMap(cookie))
+        else KugouLiteSession()
+        val request = KugouLiteRequest(path = "/v3/search/song", router = "complexsearch.kugou.com")
+        request.param("keyword", query.trim())
+        request.param("page", page.coerceAtLeast(1).toString())
+        request.param("pagesize", pageSize.coerceIn(1, 100).toString())
+        request.param("platform", "AndroidFilter")
+        request.param("iscorrection", "1")
+        val response = kugouLiteTransport.send(session, request)
+        checkKugouApiSuccess(response.promoted, "酷狗搜索暂不可用，请稍后重试")
+        return response.promoted
+    }
+
     /** 重新读取账号公开资料与会员状态；失败时保留可用的本地登录资料。 */
-    suspend fun refreshSession(source: MusicSource): PlatformSession? = withContext(Dispatchers.IO) {
-        if (source !in setOf(MusicSource.QQ, MusicSource.KUGOU, MusicSource.QISHUI)) return@withContext null
+    suspend fun refreshSession(source: MusicSource): PlatformSession? = withContext(Dispatchers.IO) {        if (source !in setOf(MusicSource.QQ, MusicSource.KUGOU, MusicSource.QISHUI)) return@withContext null
         val cookie = decryptCookie(context.platformAccountStore.data.first(), source)
         if (cookie.isBlank()) {
             refreshedSessions.value = refreshedSessions.value - source
@@ -915,7 +942,7 @@ class PlatformAccountRepository @Inject constructor(
         if (!allowed) return@withLock
         val now = (System.currentTimeMillis() / 1000).toString()
         val params = linkedMapOf(
-            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to "-", "appid" to edition.appId,
+            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to auth.uuid, "appid" to edition.appId,
             "clientver" to edition.clientVersion, "clienttime" to now, "token" to auth.token,
             "userid" to auth.userId, "source_id" to "90139", "receive_day" to day,
         )
@@ -2755,7 +2782,7 @@ class PlatformAccountRepository @Inject constructor(
         }
         val now = System.currentTimeMillis().div(1000).toString()
         val params = linkedMapOf(
-            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to "-", "appid" to auth.edition.appId,
+            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to auth.uuid, "appid" to auth.edition.appId,
             "clientver" to auth.edition.clientVersion, "clienttime" to now, "token" to auth.token,
             "userid" to auth.userId, "plat" to "1",
         )
@@ -2960,7 +2987,7 @@ class PlatformAccountRepository @Inject constructor(
                 do {
                     val now = (System.currentTimeMillis() / 1000).toString()
                     val params = linkedMapOf(
-                        "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to "-", "appid" to auth.edition.appId,
+                        "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to auth.uuid, "appid" to auth.edition.appId,
                         "clientver" to auth.edition.clientVersion, "clienttime" to now, "token" to auth.token, "userid" to auth.userId,
                         "area_code" to "1", "begin_idx" to begin.toString(), "plat" to "1", "type" to "1",
                         "mode" to "1", "personal_switch" to "1", "extend_fields" to "abtags,hot_cmt,popularization",
@@ -3086,7 +3113,7 @@ class PlatformAccountRepository @Inject constructor(
             val auth = kugouAuth(cookie)
             val now = System.currentTimeMillis().div(1000).toString()
             val params = linkedMapOf(
-                "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to "-", "appid" to auth.edition.appId,
+                "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to auth.uuid, "appid" to auth.edition.appId,
                 "clientver" to auth.edition.clientVersion, "clienttime" to now, "token" to auth.token,
                 "userid" to auth.userId, "busi_type" to "concept",
             )
@@ -3150,7 +3177,7 @@ class PlatformAccountRepository @Inject constructor(
         val auth = kugouAuth(cookie)
         val now = System.currentTimeMillis().div(1000).toString()
         val params = linkedMapOf(
-            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to "-", "appid" to auth.edition.appId,
+            "dfid" to auth.dfid, "mid" to auth.mid, "uuid" to auth.uuid, "appid" to auth.edition.appId,
             "clientver" to auth.edition.clientVersion, "clienttime" to now, "token" to auth.token, "userid" to auth.userId,
         )
         params.putAll(extraParams)
@@ -3254,7 +3281,7 @@ class PlatformAccountRepository @Inject constructor(
         val params = linkedMapOf(
             "dfid" to auth.dfid,
             "mid" to auth.mid,
-            "uuid" to "-",
+            "uuid" to auth.uuid,
             "appid" to auth.edition.appId,
             "clientver" to auth.edition.clientVersion,
             "clienttime" to now,

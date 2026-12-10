@@ -224,7 +224,7 @@ class HistoryReplayEngine(
             if (source == null || (identity.isFallback && source != MusicSource.NETEASE) || !validReplayId(source, identity.id)) {
                 HistoryResourceResolution(message = "记录缺少可核验的原平台歌曲标识，无法安全回听", failure = HistoryResourceFailure.INVALID_ID)
             } else if (source == MusicSource.SPOTIFY || source == MusicSource.QISHUI) {
-                HistoryResourceResolution(message = "${source.displayName}目前不能在松果 SONG 内回听，请在原平台查找", failure = HistoryResourceFailure.UNSUPPORTED)
+                HistoryResourceResolution(message = "${source.displayName}目前不能在Huiyemuisc 内回听，请在原平台查找", failure = HistoryResourceFailure.UNSUPPORTED)
             } else HistoryResourceResolution(Song(
                 id = identity.id.toLongOrNull() ?: identity.id.hashCode().toLong(),
                 title = track.metadata.title, artist = track.metadata.artist, album = track.metadata.album,

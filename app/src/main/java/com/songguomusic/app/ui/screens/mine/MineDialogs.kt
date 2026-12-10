@@ -117,18 +117,34 @@ internal fun QqLoginChoiceContent(
 }
 
 @Composable
+internal fun NeteaseLoginChoiceContent(
+    onQrLogin: () -> Unit,
+    onPhoneLogin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AccountLoginContent(source = MusicSource.NETEASE, onDismiss = onDismiss, iconOnlyBack = true) {
+        PlatformLoginChoice("扫码登录（网易云 App）", "account_netease_qr") { onQrLogin() }
+        HorizontalDivider(Modifier.padding(horizontal = 18.dp),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f))
+        PlatformLoginChoice("手机号验证码登录", "account_netease_phone") { onPhoneLogin() }
+    }
+}
+
+@Composable
 internal fun KugouLoginChoiceContent(
     onSelect: (PlatformQrLoginType) -> Unit,
     savedEditions: Set<KugouClientEdition>,
     savedStatus: String,
     onUseSaved: (KugouClientEdition) -> Unit,
+    onPhoneLogin: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AccountLoginContent(source = MusicSource.KUGOU, onDismiss = onDismiss, iconOnlyBack = true) {
-        PlatformLoginChoice("酷狗音乐", "account_kugou_standard") { onSelect(PlatformQrLoginType.KUGOU) }
+        // 只保留概念版：普通版酷狗的登录与音源已移除。
+        PlatformLoginChoice("酷狗概念版扫码登录", "account_kugou_concept") { onSelect(PlatformQrLoginType.KUGOU_CONCEPT) }
         HorizontalDivider(Modifier.padding(horizontal = 18.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f))
-        PlatformLoginChoice("酷狗概念版", "account_kugou_concept") { onSelect(PlatformQrLoginType.KUGOU_CONCEPT) }
+        PlatformLoginChoice("手机号验证码登录", "account_kugou_phone") { onPhoneLogin() }
         savedEditions.forEach { edition ->
             PlatformLoginChoice("使用已登录的${edition.displayName}", "account_kugou_saved_${edition.storedValue}") {
                 onUseSaved(edition)
@@ -140,6 +156,131 @@ internal fun KugouLoginChoiceContent(
         }
     }
 }
+
+/**
+ * 通用「手机号 + 短信验证码」登录表单，供各音源共用。
+ *
+ * 酷狗概念版链路（时音 services/login.rs）：
+ * `/v7/send_mobile_code` → `/v7/login_by_verifycode` → 自动补全会话。
+ * 网易云链路：`/weapi/sms/captcha` → `/weapi/login/cellphone`。
+ */
+@Composable
+internal fun PhoneCodeLoginContent(
+    source: MusicSource,
+    phoneHint: String,
+    tagPrefix: String,
+    status: String,
+    busy: Boolean,
+    accounts: List<Pair<String, String>>,
+    onSendCode: (String) -> Unit,
+    onSubmit: (String, String, String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var mobile by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var chosen by remember { mutableStateOf<String?>(null) }
+    AccountLoginContent(source = source, onDismiss = onDismiss, iconOnlyBack = true) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+            OutlinedTextField(
+                value = mobile,
+                onValueChange = { mobile = it.filter(Char::isDigit).take(11) },
+                modifier = Modifier.fillMaxWidth().testTag("${tagPrefix}_phone_input"),
+                label = { Text("手机号") },
+                placeholder = { Text(phoneHint) },
+                singleLine = true,
+                enabled = !busy,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it.filter(Char::isDigit).take(6) },
+                    modifier = Modifier.weight(1f).testTag("${tagPrefix}_code_input"),
+                    label = { Text("验证码") },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    ),
+                )
+                Spacer(Modifier.width(10.dp))
+                AccountActionCapsule(
+                    label = "获取验证码",
+                    tag = "${tagPrefix}_send_code",
+                    enabled = !busy && mobile.length == 11,
+                    onClick = { onSendCode(mobile) },
+                )
+            }
+            if (accounts.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text("该手机号绑定了多个账号，请选择一个：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                accounts.forEach { (userId, nickname) ->
+                    AccountActionCapsule(
+                        label = nickname.ifBlank { userId },
+                        tag = "${tagPrefix}_account_$userId",
+                        ink = if (chosen == userId) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                        onClick = { chosen = userId },
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            AccountActionCapsule(
+                label = if (busy) "登录中…" else "登录",
+                tag = "${tagPrefix}_phone_submit",
+                enabled = !busy && mobile.length == 11 && code.length >= 4 &&
+                    (accounts.isEmpty() || chosen != null),
+                onClick = { onSubmit(mobile, code, chosen) },
+            )
+            if (status.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(status, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun KugouPhoneLoginContent(
+    status: String,
+    busy: Boolean,
+    accounts: List<Pair<String, String>>,
+    onSendCode: (String) -> Unit,
+    onSubmit: (String, String, String?) -> Unit,
+    onDismiss: () -> Unit,
+) = PhoneCodeLoginContent(
+    source = MusicSource.KUGOU,
+    phoneHint = "酷狗概念版注册手机号",
+    tagPrefix = "kugou",
+    status = status,
+    busy = busy,
+    accounts = accounts,
+    onSendCode = onSendCode,
+    onSubmit = onSubmit,
+    onDismiss = onDismiss,
+)
+
+@Composable
+internal fun NeteasePhoneLoginContent(
+    status: String,
+    busy: Boolean,
+    onSendCode: (String) -> Unit,
+    onSubmit: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+) = PhoneCodeLoginContent(
+    source = MusicSource.NETEASE,
+    phoneHint = "网易云注册手机号",
+    tagPrefix = "netease",
+    status = status,
+    busy = busy,
+    accounts = emptyList(),
+    onSendCode = onSendCode,
+    onSubmit = { mobile, code, _ -> onSubmit(mobile, code) },
+    onDismiss = onDismiss,
+)
 
 @Composable
 internal fun PlatformQrLoginContent(

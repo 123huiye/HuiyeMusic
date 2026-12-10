@@ -144,7 +144,7 @@ class UpdateViewModel @Inject constructor(private val repository: AppUpdateRepos
 
     fun installationPermissionNeeded() { mutableState.update { it.copy(error = "请允许安装应用；返回后再次点击“安装更新”。") } }
 
-    fun installationSettingsUnavailable() { mutableState.update { it.copy(error = "请在系统设置中允许松果SONG安装应用，然后重试。") } }
+    fun installationSettingsUnavailable() { mutableState.update { it.copy(error = "请在系统设置中允许Huiyemuisc安装应用，然后重试。") } }
 
     override fun onCleared() { repository.cancelDownload(); super.onCleared() }
 

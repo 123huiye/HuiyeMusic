@@ -150,6 +150,17 @@ class MineViewModel @Inject constructor(
     private val _savedKugouStatus = MutableStateFlow("")
     val savedKugouStatus: StateFlow<String> = _savedKugouStatus
     private var savedKugouJob: Job? = null
+
+    /** 概念版短信登录状态（验证码发送 / 登录中 / 多账号选择）。 */
+    val kugouPhoneStatus = MutableStateFlow("")
+    val kugouPhoneBusy = MutableStateFlow(false)
+    val kugouPhoneAccounts = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    private var kugouPhoneJob: Job? = null
+
+    /** 网易云手机号验证码登录状态。 */
+    val neteasePhoneStatus = MutableStateFlow("")
+    val neteasePhoneBusy = MutableStateFlow(false)
+    private var neteasePhoneJob: Job? = null
     val qishuiSession: StateFlow<PlatformSession?> = platformAccountRepository.session(MusicSource.QISHUI)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private var loginPollingJob: Job? = null
@@ -549,6 +560,84 @@ class MineViewModel @Inject constructor(
             val now = ZonedDateTime.now(zone)
             val nextDay = now.toLocalDate().plusDays(1).atStartOfDay(zone)
             delay(Duration.between(now, nextDay).toMillis().coerceIn(1L, 20 * 60_000L))
+        }
+    }
+
+    /** 发送概念版登录验证码（/v7/send_mobile_code）。 */
+    fun sendKugouSmsCode(mobile: String) {
+        if (kugouPhoneBusy.value) return
+        kugouPhoneJob?.cancel()
+        kugouPhoneJob = viewModelScope.launch {
+            kugouPhoneBusy.value = true
+            kugouPhoneStatus.value = "正在发送验证码…"
+            runCatching { platformQrLoginRepository.sendKugouSmsCode(mobile) }
+                .onSuccess { kugouPhoneStatus.value = "验证码已发送，请查收短信" }
+                .onFailure { kugouPhoneStatus.value = it.message ?: "验证码发送失败，请稍后重试" }
+            kugouPhoneBusy.value = false
+        }
+    }
+
+    /** 手机号 + 验证码登录，成功后自动补全会话并写入账号。 */
+    fun loginKugouBySms(mobile: String, code: String, userid: String?) {
+        if (kugouPhoneBusy.value) return
+        kugouPhoneJob?.cancel()
+        kugouPhoneJob = viewModelScope.launch {
+            kugouPhoneBusy.value = true
+            kugouPhoneStatus.value = "正在登录…"
+            runCatching { platformQrLoginRepository.loginKugouBySms(mobile, code, userid) }
+                .onSuccess {
+                    kugouPhoneStatus.value = "登录成功"
+                    kugouPhoneAccounts.value = emptyList()
+                    notice.value = "${MusicSource.KUGOU.displayName}登录成功"
+                }
+                .onFailure { error ->
+                    val loginError = error as? com.songguomusic.app.data.remote.kugou.KugouLiteLoginException
+                    if (loginError?.accounts?.isNotEmpty() == true) {
+                        kugouPhoneAccounts.value = loginError.accounts.map { it.userid to it.nickname }
+                        kugouPhoneStatus.value = loginError.message
+                    } else {
+                        kugouPhoneStatus.value = error.message ?: "登录失败，请重试"
+                    }
+                }
+            kugouPhoneBusy.value = false
+        }
+    }
+
+    /** 发送网易云手机验证码（/weapi/sms/captcha）。 */
+    fun sendNeteaseSmsCode(mobile: String) {
+        if (neteasePhoneBusy.value) return
+        neteasePhoneJob?.cancel()
+        neteasePhoneJob = viewModelScope.launch {
+            neteasePhoneBusy.value = true
+            neteasePhoneStatus.value = "正在发送验证码…"
+            runCatching { neteaseAccountRepository.sendLoginSmsCode(mobile) }
+                .onSuccess { neteasePhoneStatus.value = "验证码已发送，请查收短信" }
+                .onFailure { neteasePhoneStatus.value = it.message ?: "验证码发送失败，请稍后重试" }
+            neteasePhoneBusy.value = false
+        }
+    }
+
+    /** 网易云手机号 + 验证码登录，成功后复用扫码登录的会话写入。 */
+    fun loginNeteaseBySms(mobile: String, code: String) {
+        if (neteasePhoneBusy.value) return
+        neteasePhoneJob?.cancel()
+        neteasePhoneJob = viewModelScope.launch {
+            neteasePhoneBusy.value = true
+            neteasePhoneStatus.value = "正在登录…"
+            runCatching { neteaseAccountRepository.loginBySmsCode(mobile, code) }
+                .onSuccess { result ->
+                    when (result) {
+                        is QrLoginResult.Success -> {
+                            neteasePhoneStatus.value = "登录成功"
+                            notice.value = "已登录 ${result.profile.nickname}"
+                            refreshCloudPlaylists()
+                        }
+                        is QrLoginResult.Failed -> neteasePhoneStatus.value = result.message
+                        else -> neteasePhoneStatus.value = "登录失败，请稍后重试"
+                    }
+                }
+                .onFailure { neteasePhoneStatus.value = it.message ?: "登录失败，请稍后重试" }
+            neteasePhoneBusy.value = false
         }
     }
 

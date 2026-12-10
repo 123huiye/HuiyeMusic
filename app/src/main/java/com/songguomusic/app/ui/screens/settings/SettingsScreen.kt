@@ -392,7 +392,7 @@ internal fun SettingsScreen(
                 SettingsCategoryMenu(onRowPositioned = expansion::recordRow) {
                     if (liveCategoryInputAllowed()) expansion.open(it)
                 }
-                Text("松果 SONG · ${BuildConfig.VERSION_NAME}",
+                Text("Huiyemuisc · ${BuildConfig.VERSION_NAME}",
                     Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -426,7 +426,7 @@ internal fun SettingsScreen(
             settingsSection(selectedCategory, "private-playback", 12.dp) {
                 val privatePlaybackEnabled by viewModel.privatePlaybackEnabled.collectAsStateWithLifecycle()
                 PlaybackSettingSwitch(
-                    title = "神奇的松果之力",
+                    title = "专属播放音源",
                     checked = privatePlaybackEnabled && viewModel.privatePlaybackSources.isNotEmpty(),
                     tag = "settings_private_playback_account",
                     palette = palette,

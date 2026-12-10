@@ -12,6 +12,7 @@ import com.songguomusic.app.data.model.Song
 import com.songguomusic.app.data.model.nominalBitrate
 import com.songguomusic.app.data.model.playbackQualityFallbackChain
 import com.songguomusic.app.data.model.withPlaybackQuality
+import com.songguomusic.app.data.remote.kugou.KugouLiteCrypto
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -331,33 +332,9 @@ class ExperimentalMusicProviders @Inject constructor(
 
     private suspend fun searchKugou(query: String, limit: Int, offset: Int): List<Song> = withContext(Dispatchers.IO) {
         val page = offset / limit.coerceAtLeast(1) + 1
-        val cookie = accounts.cookieOrNull(MusicSource.KUGOU)
-        val auth = cookieMap(cookie.orEmpty())
-        val userId = auth["userid"] ?: auth["UserId"] ?: "-1"
-        val token = auth["token"] ?: auth["Token"].orEmpty()
-        val mid = auth["kg_mid"] ?: auth["KUGOU_API_MID"] ?: auth["mid"].orEmpty()
-        val url = "https://songsearch.kugou.com/song_search_v2".toHttpUrl().newBuilder().apply {
-            addQueryParameter("keyword", query)
-            addQueryParameter("page", page.toString())
-            addQueryParameter("pagesize", limit.toString())
-            addQueryParameter("userid", userId)
-            addQueryParameter("clientver", "2000")
-            addQueryParameter("platform", "WebFilter")
-            addQueryParameter("tag", "em")
-            addQueryParameter("filter", "2")
-            addQueryParameter("iscorrection", "1")
-            addQueryParameter("privilege_filter", "0")
-            addQueryParameter("filter_ver", "2")
-            addQueryParameter("appid", KUGOU_WEB_APPID)
-            addQueryParameter("token", token)
-            addQueryParameter("mid", mid)
-        }.build().toString()
-        val root = getJson(
-            url,
-            referer = "https://www.kugou.com/",
-            cookie = cookie?.let(::kugouRequestCookie),
-        )
-        root.obj("data")?.array("lists").orEmpty().mapNotNull { element ->
+        // 概念版网关 /v3/search/song（x-router complexsearch），时音同款参数与签名。
+        val root = accounts.searchKugouSongs(query, page, limit.coerceAtLeast(1))
+        (root.obj("data")?.array("lists") ?: root.array("lists")).orEmpty().mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
             val catalog = parseKugouCatalogReferences(item)
             val audioInfo = item.obj("audio_info")
@@ -633,23 +610,27 @@ class ExperimentalMusicProviders @Inject constructor(
         val edition = KugouClientEdition.fromStoredValue(values[KugouClientEdition.CookieKey])
         val token = values["token"].orEmpty()
         val userId = values["userid"].orEmpty()
-        val mid = values["KUGOU_API_MID"] ?: values["kg_mid"].orEmpty()
-        if (token.isBlank() || userId.isBlank() || mid.isBlank()) return null
+        if (token.isBlank() || userId.isBlank()) return null
+        // 设备身份必须由 dfid 现算，且播放链接固定用 11430（时音 get_play_url）。
+        val dfid = (values["kg_dfid"] ?: values["dfid"]).orEmpty().ifBlank { "-" }
+            .let { if (it == "-") KugouLiteCrypto.randomString(24) else it }
+        val (mid, uuid) = KugouLiteCrypto.deviceIdentity(dfid)
+        val hash = candidate.hash.lowercase()
         val now = System.currentTimeMillis().div(1000).toString()
-        val playbackVersion = if (edition == KugouClientEdition.CONCEPT) "11440" else "11430"
-        val protocolVersion = if (edition == KugouClientEdition.CONCEPT) "11436" else playbackVersion
+        val playbackVersion = "11430"
+        val protocolVersion = "11430"
         val params = linkedMapOf(
-            "dfid" to (values["dfid"] ?: "-"), "mid" to mid, "uuid" to "-", "appid" to edition.appId,
+            "dfid" to dfid, "mid" to mid, "uuid" to uuid, "appid" to edition.appId,
             "clientver" to playbackVersion, "clienttime" to now, "token" to token, "userid" to userId,
             "album_id" to song.platformData["album_id"].orEmpty().ifBlank { "0" }, "area_code" to "1",
-            "hash" to candidate.hash, "ssa_flag" to "is_fromtrack", "version" to protocolVersion,
+            "hash" to hash, "ssa_flag" to "is_fromtrack", "version" to protocolVersion,
             "page_id" to edition.playbackPage, "quality" to candidate.apiQuality,
             "album_audio_id" to song.platformData["album_audio_id"].orEmpty().ifBlank { "0" },
             "behavior" to "play", "pid" to edition.playbackPid, "cmd" to "26", "pidversion" to "3001",
             "IsFreePart" to "0", "ppage_id" to edition.playbackParentPages, "cdnBackup" to "1",
-            "kcard" to "0", "module" to "",
+            "module" to "",
         )
-        params["key"] = md5(candidate.hash + edition.playbackKeySalt + edition.appId + mid + userId)
+        params["key"] = KugouLiteCrypto.md5(hash + edition.playbackKeySalt + edition.appId + mid + userId)
         params["signature"] = kugouAndroidSignature(params, "", edition.androidSalt)
         val endpoint = "https://gateway.kugou.com/v5/url".toHttpUrl().newBuilder().apply {
             params.forEach { (key, value) -> addQueryParameter(key, value) }
@@ -785,11 +766,12 @@ class ExperimentalMusicProviders @Inject constructor(
         val edition = KugouClientEdition.fromStoredValue(values[KugouClientEdition.CookieKey])
         val token = values["token"].orEmpty()
         val userId = values["userid"].orEmpty()
-        val mid = values["KUGOU_API_MID"] ?: values["kg_mid"].orEmpty()
-        if (token.isBlank() || userId.isBlank() || mid.isBlank()) return null
+        if (token.isBlank() || userId.isBlank()) return null
         val nowMs = System.currentTimeMillis()
         val now = nowMs.div(1_000).toString()
-        val dfid = values["dfid"] ?: values["kg_dfid"] ?: "-"
+        val dfid = (values["kg_dfid"] ?: values["dfid"]).orEmpty().ifBlank { "-" }
+            .let { if (it == "-") KugouLiteCrypto.randomString(24) else it }
+        val (mid, uuid) = KugouLiteCrypto.deviceIdentity(dfid)
         val albumAudioId = song.platformData["album_audio_id"]
             ?: song.platformData["audio_id"] ?: "0"
         val vipType = values["vip_type"] ?: values["vipType"] ?: "0"
@@ -815,7 +797,7 @@ class ExperimentalMusicProviders @Inject constructor(
             put("vip", vipType)
         }
         val params = linkedMapOf(
-            "dfid" to dfid, "mid" to mid, "uuid" to "-", "appid" to edition.appId,
+            "dfid" to dfid, "mid" to mid, "uuid" to uuid, "appid" to edition.appId,
             "clientver" to edition.clientVersion, "clienttime" to now, "token" to token, "userid" to userId,
         )
         params["signature"] = kugouAndroidSignature(params, body.toString(), edition.androidSalt)

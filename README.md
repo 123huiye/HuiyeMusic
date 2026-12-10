@@ -1,10 +1,12 @@
-# 松果 SONG
+# Huiyemuisc
 
 Android 原生多音源音乐播放器，基于 Kotlin、Jetpack Compose、Backdrop 实时液态玻璃与 Media3 构建，支持 Android 8.0（API 26）及以上系统。
 
+当前版本 **v1.0.0**。本项目基于 [松果 SONG](https://github.com/SongTuT666/Songguo-SONG)（GPL-3.0）二次开发：界面与交互沿用上游实现，酷狗概念版登录与数据接口按其自有协议重写。
+
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84.svg)](#下载与安装)
-[![Release](https://img.shields.io/badge/Release-v1.0.28-FF6B4A.svg)](../../releases)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-FF6B4A.svg)](../../releases)
 
 ---
 
@@ -36,7 +38,7 @@ Android 原生多音源音乐播放器，基于 Kotlin、Jetpack Compose、Backd
 
 ## 下载与安装
 
-前往本仓库 [Releases](../../releases) 页面下载最新正式安装包 `SONG-v1.0.28.apk` 安装即可（最低要求 Android 8.0 / API 26）。
+前往本仓库 [Releases](../../releases) 页面下载最新正式安装包 `Huiyemuisc-v1.0.0.apk` 安装即可（最低要求 Android 8.0 / API 26）。
 
 - 公开安装包由正式证书签名，不含任何私有账号凭据、不预装第三方插件、不含广告或统计 SDK。
 - 软件内「设置 → 使用声明」与首次安装打开弹窗中均内置完整声明说明。

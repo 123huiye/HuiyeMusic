@@ -109,15 +109,21 @@ android {
 
     defaultConfig {
 
-        applicationId = "com.songguomusic.app"
+        applicationId = "com.huiyemuisc.app"
 
         minSdk = 26
 
-        targetSdk = 34
+        targetSdk = 37
 
-        versionCode = 32
+        // 版本号统一由根目录 version.properties 管理：每次改动递增 versionCode，并把 versionName 推进一位。
+        val versionProps = Properties().apply {
+            val file = rootProject.file("version.properties")
+            if (file.exists()) file.inputStream().use { load(it) }
+        }
 
-        versionName = "1.0.28"
+        versionCode = versionProps.getProperty("versionCode", "1").toInt()
+
+        versionName = versionProps.getProperty("versionName", "1.0.0")
 
         buildConfigField("boolean", "SONG_RENDER_OBSERVATION",
             providers.gradleProperty("song.renderTracing")
@@ -189,6 +195,12 @@ android {
             if (hasReleaseSigning) {
 
                 signingConfig = signingConfigs.getByName("release")
+
+            } else {
+
+                // 没有独立发布密钥时，用工程内固定 keystore（.private/signing/debug.keystore）签，
+                // 保证 release 也能直装、且跨机器签名稳定。
+                signingConfig = signingConfigs.getByName("debug")
 
             }
 

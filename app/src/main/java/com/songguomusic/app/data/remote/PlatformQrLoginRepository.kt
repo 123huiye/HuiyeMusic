@@ -3,6 +3,7 @@ package com.songguomusic.app.data.remote
 import android.net.Uri
 import android.util.Log
 import com.songguomusic.app.data.model.MusicSource
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -218,18 +219,52 @@ sealed interface PlatformQrLoginResult {
 /** Direct QR protocols used by the official QQ/WeChat and Kugou login clients. */
 @Singleton
 class PlatformQrLoginRepository @Inject constructor(
+    @ApplicationContext private val context: android.content.Context,
     private val client: OkHttpClient,
     private val json: Json,
     private val accounts: PlatformAccountRepository,
     private val qishuiPassport: QishuiPassportWebRuntime,
 ) {
+    /** 概念版协议客户端：登录/扫码/短信全部走时音那套实现。 */
+    private val kugouLite = com.songguomusic.app.data.remote.kugou.KugouLiteApi(
+        com.songguomusic.app.data.remote.kugou.KugouLiteTransport(client, json),
+        json,
+    )
+
+    /** 设备指纹只存 guid/mac/dev/dfid；mid/uuid 每次由 dfid 现算，保证全程自洽。 */
+    private val kugouDevicePrefs by lazy {
+        context.getSharedPreferences("kugou_lite_device", android.content.Context.MODE_PRIVATE)
+    }
+
+    private fun kugouDevice(): com.songguomusic.app.data.remote.kugou.KugouLiteSession {
+        fun stored(key: String, create: () -> String): String {
+            kugouDevicePrefs.getString(key, null)?.takeIf(String::isNotBlank)?.let { return it }
+            return create().also { kugouDevicePrefs.edit().putString(key, it).apply() }
+        }
+        return com.songguomusic.app.data.remote.kugou.KugouLiteSession(
+            dfid = stored("dfid") { "-" },
+            installGuid = stored("guid") {
+                com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.randomString(32).lowercase()
+            },
+            installMac = stored("mac") {
+                com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.randomString(32).lowercase()
+            },
+            installDev = stored("dev") {
+                com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.randomString(16)
+            },
+        )
+    }
+
     private sealed interface Pending {
         data class Qq(
             val qrsig: String,
             val cookies: ConcurrentHashMap<String, String>,
         ) : Pending
         data class Wechat(val uuid: String, val state: String) : Pending
-        data class Kugou(val key: String, val edition: KugouClientEdition, val cookies: MutableMap<String, String>) : Pending
+        data class Kugou(
+            val key: String,
+            val device: com.songguomusic.app.data.remote.kugou.KugouLiteSession,
+        ) : Pending
         data class Qishui(
             val token: String,
             val cookies: MutableMap<String, String>,
@@ -530,57 +565,87 @@ class PlatformQrLoginRepository @Inject constructor(
         return PlatformQrLoginResult.Success(session)
     }
 
-    private fun createKugou(type: PlatformQrLoginType): PlatformQrLoginTicket {
+    private suspend fun createKugou(type: PlatformQrLoginType): PlatformQrLoginTicket {
         val edition = checkNotNull(type.kugouEdition)
-        val device = initKugouDevice()
-        val root = kugouLoginGet(KUGOU_QR_CREATE, linkedMapOf(
-            "appid" to "1001", "type" to "1", "plat" to "4",
-            "qrcode_txt" to "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${edition.appId}&",
-            "srcappid" to "2919",
-        ), device, edition)
-        val data = root["data"] as? JsonObject ?: root
-        val key = data.text("qrcode").orEmpty().ifBlank { data.text("key").orEmpty() }
-        check(key.isNotBlank()) { root.text("error") ?: "酷狗二维码创建失败" }
-        val content = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=${Uri.encode(key)}"
-        return ticket(type, Pending.Kugou(key, edition, device), null, content, 4 * 60_000L)
+        check(edition == KugouClientEdition.CONCEPT) { "仅支持酷狗概念版登录" }
+        val device = kugouDevice()
+        val qr = kugouLite.createQr(device)
+        return ticket(
+            type,
+            Pending.Kugou(qr.key, device),
+            image = null,
+            content = qr.content,
+            life = 4 * 60_000L,
+        )
     }
 
     private suspend fun checkKugou(ticket: PlatformQrLoginTicket, state: Pending.Kugou): PlatformQrLoginResult {
-        val root = kugouLoginGet(KUGOU_QR_CHECK, linkedMapOf(
-            "plat" to "4", "srcappid" to "2919", "qrcode" to state.key,
-            "dev" to state.cookies["KUGOU_API_MID"].orDash(),
-        ), state.cookies, state.edition)
-        val data = root["data"] as? JsonObject ?: root
-        return when (data.int("status")) {
-            1 -> PlatformQrLoginResult.Waiting
-            2, 3 -> PlatformQrLoginResult.Scanned
-            -1, 0, 5, 6 -> expired(ticket)
-            4 -> {
-                val token = data.text("token").orEmpty()
-                val userId = data.text("userid").orEmpty().ifBlank { data["userid"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-                if (token.isBlank() || userId.isBlank() || userId == "0") {
-                    PlatformQrLoginResult.Failed("酷狗扫码成功，但账号票据不完整")
-                } else {
-                    // The QR result can also carry vip_token/vip_type and other account-scoped
-                    // primitives required by the authenticated playback endpoint. Preserve them
-                    // instead of reducing a successful login to token + userid only.
-                    data.forEach { (key, value) ->
-                        (value as? JsonPrimitive)?.contentOrNull
-                            ?.takeIf(String::isNotBlank)
-                            ?.let { state.cookies[key] = it }
-                    }
-                    state.cookies["token"] = token
-                    state.cookies["userid"] = userId
-                    state.cookies["kg_mid"] = state.cookies["KUGOU_API_MID"].orEmpty()
-                    runCatching { registerKugouDevice(state.cookies, state.edition) }
-                    state.cookies["kg_dfid"] = state.cookies["dfid"].orEmpty()
-                    val session = accounts.saveKugouQrCookies(state.edition, kugouQrSessionCookie(state.cookies))
-                    pending.remove(ticket.id)
-                    PlatformQrLoginResult.Success(session)
-                }
+        val check = kugouLite.checkQr(state.device, state.key)
+        return when (check.status) {
+            com.songguomusic.app.data.remote.kugou.KugouLiteQrStatus.WAITING ->
+                PlatformQrLoginResult.Waiting
+            com.songguomusic.app.data.remote.kugou.KugouLiteQrStatus.SCANNED ->
+                PlatformQrLoginResult.Scanned
+            com.songguomusic.app.data.remote.kugou.KugouLiteQrStatus.EXPIRED -> expired(ticket)
+            com.songguomusic.app.data.remote.kugou.KugouLiteQrStatus.FAILED ->
+                PlatformQrLoginResult.Failed(check.message.ifBlank { "酷狗扫码登录失败" })
+            com.songguomusic.app.data.remote.kugou.KugouLiteQrStatus.SUCCESS -> {
+                val login = check.login ?: return PlatformQrLoginResult.Failed("酷狗扫码成功，但账号票据不完整")
+                runCatching {
+                    // 扫码只回 userid/token；必须再走 /v5/login_by_token 补全 t1/vip，
+                    // 否则后续歌单/推荐接口一律返回空数据。
+                    finishKugouLogin(state.device, login)
+                }.fold(
+                    onSuccess = {
+                        pending.remove(ticket.id)
+                        PlatformQrLoginResult.Success(it)
+                    },
+                    onFailure = { error ->
+                        PlatformQrLoginResult.Failed(error.message ?: "酷狗登录会话补全失败，请刷新二维码重试")
+                    },
+                )
             }
-            else -> PlatformQrLoginResult.Failed(root.text("error") ?: "酷狗登录状态异常")
         }
+    }
+
+    /** 短信验证码登录：`/v7/login_by_verifycode` + 自动补全会话。 */
+    suspend fun sendKugouSmsCode(mobile: String) {
+        val response = kugouLite.sendSmsCode(kugouDevice(), mobile.trim())
+        check(response.ok) { response.message.ifBlank { "验证码发送失败，请稍后重试" } }
+    }
+
+    suspend fun loginKugouBySms(
+        mobile: String,
+        code: String,
+        userid: String? = null,
+    ): PlatformSession = withContext(Dispatchers.IO) {
+        val device = kugouDevice()
+        val login = kugouLite.loginByVerifyCode(device, mobile.trim(), code.trim(), userid)
+        finishKugouLogin(device, login)
+    }
+
+    /** 把一次性凭证写成松果既有 cookie 会话（后续所有数据接口都读这套字段）。 */
+    private suspend fun finishKugouLogin(
+        device: com.songguomusic.app.data.remote.kugou.KugouLiteSession,
+        login: com.songguomusic.app.data.remote.kugou.KugouLiteLogin,
+    ): PlatformSession {
+        val edition = KugouClientEdition.CONCEPT
+        val fields = linkedMapOf(
+            "userid" to login.userid,
+            "token" to login.token,
+            "vip_type" to login.vipType,
+            "vip_token" to login.vipToken,
+            "kg_t1" to login.t1,
+            "dfid" to device.dfid.ifBlank { "-" },
+            "kg_dfid" to device.dfid.ifBlank { "-" },
+            "KUGOU_API_GUID" to device.installGuid,
+            "KUGOU_API_MAC" to device.installMac,
+            "KUGOU_API_DEV" to device.installDev,
+            "kg_mid" to com.songguomusic.app.data.remote.kugou.KugouLiteCrypto.calcNewMid(device.dfid.ifBlank { "-" }),
+            KugouClientEdition.CookieKey to edition.storedValue,
+        )
+        val cookie = kugouQrSessionCookie(fields)
+        return accounts.saveKugouQrCookies(edition, cookie)
     }
 
     /** Official Qishui Passport QR flow, signed by the isolated Chromium security runtime. */
@@ -662,55 +727,6 @@ class PlatformQrLoginRepository @Inject constructor(
         }
     }
 
-    private fun kugouLoginGet(api: String, extra: Map<String, String>, cookies: Map<String, String>, edition: KugouClientEdition): JsonObject {
-        val now = System.currentTimeMillis().div(1000).toString()
-        val params = linkedMapOf(
-            "dfid" to cookies["dfid"].orDash(), "mid" to cookies["KUGOU_API_MID"].orDash(), "uuid" to "-",
-            "appid" to edition.appId, "clientver" to edition.clientVersion, "clienttime" to now,
-        ).apply { putAll(extra) }
-        params["signature"] = kugouWebSignature(params)
-        val request = Request.Builder().url(url(api, params)).get().applyKugouHeaders(params, cookies).build()
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            check(response.isSuccessful) { "酷狗登录服务 HTTP ${response.code}" }
-            return json.parseToJsonElement(raw) as? JsonObject ?: error("酷狗登录返回格式无效")
-        }
-    }
-
-    private fun registerKugouDevice(cookies: MutableMap<String, String>, edition: KugouClientEdition) {
-        val seed = randomKugou(6).lowercase()
-        val digest = md5(seed)
-        val key = digest.substring(0, 16).toByteArray()
-        val iv = digest.substring(16, 32).toByteArray()
-        val guid = cookies["KUGOU_API_GUID"].orEmpty()
-        val deviceJson = """{"availableRamSize":4983533568,"availableRomSize":48114719,"availableSDSize":48114717,"basebandVer":"","batteryLevel":100,"batteryStatus":3,"brand":"Redmi","buildSerial":"unknown","device":"marble","imei":"$guid","imsi":"","manufacturer":"Xiaomi","uuid":"$guid","accelerometer":false,"accelerometerValue":"","gravity":false,"gravityValue":"","gyroscope":false,"gyroscopeValue":"","light":false,"lightValue":"","magnetic":false,"magneticValue":"","orientation":false,"orientationValue":"","pressure":false,"pressureValue":"","step_counter":false,"step_counterValue":"","temperature":false,"temperatureValue":""}"""
-        val encrypted = aesCbc(deviceJson.toByteArray(), key, iv, Cipher.ENCRYPT_MODE)
-        val data = Base64.getEncoder().encodeToString(encrypted)
-        val rsaPayload = """{"aes":"$seed","token":"${cookies["token"]}","uid":"${cookies["userid"]}"}"""
-        val p = Cipher.getInstance("RSA/ECB/PKCS1Padding").run {
-            init(Cipher.ENCRYPT_MODE, edition.devicePublicKey())
-            doFinal(rsaPayload.toByteArray())
-        }.joinToString("") { "%02X".format(it) }
-        val now = System.currentTimeMillis().div(1000).toString()
-        val params = linkedMapOf(
-            "dfid" to cookies["dfid"].orDash(), "mid" to cookies["KUGOU_API_MID"].orDash(), "uuid" to "-",
-            "appid" to edition.appId, "clientver" to edition.clientVersion, "clienttime" to now,
-            "token" to cookies["token"].orEmpty(), "userid" to cookies["userid"].orEmpty(),
-            "part" to "1", "platid" to "1", "p" to p,
-        )
-        params["signature"] = kugouAndroidSignature(params, data, edition.androidSalt)
-        val request = Request.Builder().url(url(KUGOU_REGISTER, params)).post(data.toRequestBody(null))
-            .applyKugouHeaders(params, cookies).build()
-        client.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "酷狗设备注册 HTTP ${response.code}" }
-            var bytes = response.body?.bytes() ?: byteArrayOf()
-            if (!String(bytes).trimStart().startsWith("{")) bytes = aesCbc(bytes, key, iv, Cipher.DECRYPT_MODE)
-            val root = json.parseToJsonElement(String(bytes)) as? JsonObject ?: error("酷狗设备注册返回格式无效")
-            check(root.int("status") == 1) { root.text("error") ?: "酷狗设备注册失败" }
-            (root["data"] as? JsonObject)?.text("dfid")?.takeIf(String::isNotBlank)?.let { cookies["dfid"] = it }
-        }
-    }
-
     private fun ticket(type: PlatformQrLoginType, state: Pending, image: ByteArray?, content: String?, life: Long): PlatformQrLoginTicket {
         val id = UUID.randomUUID().toString()
         pending[id] = state
@@ -720,36 +736,6 @@ class PlatformQrLoginRepository @Inject constructor(
     private fun expired(ticket: PlatformQrLoginTicket): PlatformQrLoginResult {
         pending.remove(ticket.id)
         return PlatformQrLoginResult.Expired
-    }
-
-    private fun initKugouDevice(): MutableMap<String, String> {
-        val guid = UUID.randomUUID().toString().lowercase()
-        val sum = MessageDigest.getInstance("MD5").digest(guid.toByteArray())
-        return mutableMapOf(
-            "KUGOU_API_GUID" to guid,
-            "KUGOU_API_MID" to BigInteger(1, sum).toString(),
-            "KUGOU_API_MAC" to randomKugou(12),
-            "KUGOU_API_DEV" to randomKugou(16),
-        )
-    }
-
-    private fun Request.Builder.applyKugouHeaders(params: Map<String, String>, cookies: Map<String, String>) =
-        header("User-Agent", KUGOU_UA).header("dfid", params["dfid"].orDash())
-            .header("clienttime", params["clienttime"].orEmpty()).header("mid", params["mid"].orDash())
-            .header("kg-rc", "1").header("kg-thash", "5d816a0").header("kg-rec", "1")
-            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F").header("Cookie", kugouRequestCookie(cookies))
-
-    private fun kugouWebSignature(params: Map<String, String>) =
-        md5(KUGOU_WEB_SIGN + params.entries.sortedBy { it.key }.joinToString("") { "${it.key}=${it.value}" } + KUGOU_WEB_SIGN)
-
-    private fun aesCbc(value: ByteArray, key: ByteArray, iv: ByteArray, mode: Int): ByteArray =
-        Cipher.getInstance("AES/CBC/PKCS7Padding").run {
-            init(mode, SecretKeySpec(key, "AES"), IvParameterSpec(iv)); doFinal(value)
-        }
-
-    private fun randomKugou(length: Int): String {
-        val bytes = ByteArray(length).also(SecureRandom()::nextBytes)
-        return String(CharArray(length) { KUGOU_CHARS[(bytes[it].toInt() and 0xff) % KUGOU_CHARS.length] })
     }
 
     private fun parseWechatUuid(raw: String): String = listOf(

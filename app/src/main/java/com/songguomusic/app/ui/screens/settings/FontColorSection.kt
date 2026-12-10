@@ -181,7 +181,7 @@ private fun FontColorPreview(preference: FontColorPreference?) {
                     modifier = Modifier.testTag("font_color_preview_code"),
                 )
                 Text(
-                    if (preference == null) "输入完整颜色后预览" else "松果 SONG · 字体预览",
+                    if (preference == null) "输入完整颜色后预览" else "Huiyemuisc · 字体预览",
                     color = sampleColor, style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.testTag("font_color_preview"),
                 )
