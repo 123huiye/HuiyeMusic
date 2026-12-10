@@ -268,7 +268,7 @@ class SearchViewModel @Inject constructor(
     val history: StateFlow<List<String>> = searchHistoryRepository.history
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val rememberedSource: StateFlow<MusicSource> = searchHistoryRepository.selectedSource
-        .stateIn(viewModelScope, SharingStarted.Eagerly, MusicSource.NETEASE)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, MusicSource.KUGOU)
     private val builtInSources: StateFlow<List<MusicSource>> = combine(
         settingsRepository.onlyLoggedInSearchSources,
         accountRepository.session.map { it != null },
@@ -304,7 +304,7 @@ class SearchViewModel @Inject constructor(
     ) { selection, remembered, availability, plugin ->
         resolveSearchSourceScope(selection, remembered, availability.sources,
             availability.plugins.installed, availability.plugins.searchable, plugin)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, SearchSourceScope(MusicSource.NETEASE))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SearchSourceScope(MusicSource.KUGOU))
     val availableSources: StateFlow<List<MusicSource>> = searchAvailability.map { it.sources }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), SearchAvailability().sources)
     private val selectedSource = sourceScope.map { it.source }.distinctUntilChanged()
@@ -1905,11 +1905,7 @@ private fun SearchResultDivider() {
 }
 
 internal val searchSourceOptions = listOf(
-    MusicSource.NETEASE,
     MusicSource.KUGOU,
-    MusicSource.QQ,
-    MusicSource.QISHUI,
-    MusicSource.PLUGIN,
     MusicSource.LOCAL,
 )
 

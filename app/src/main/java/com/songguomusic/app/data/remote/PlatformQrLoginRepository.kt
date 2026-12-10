@@ -629,13 +629,32 @@ class PlatformQrLoginRepository @Inject constructor(
         device: com.songguomusic.app.data.remote.kugou.KugouLiteSession,
         login: com.songguomusic.app.data.remote.kugou.KugouLiteLogin,
     ): PlatformSession {
+        // 扫码只回 userid/token；必须再走 /v5/login_by_token 换成带 t1/vip 的完整票据，
+        // 否则后续歌单、每日推荐一律返回空数据（这正是松果原来的症状）。
+        val resumed = device.copy(
+            userid = login.userid.ifBlank { "0" },
+            token = login.token,
+            vipType = login.vipType.ifBlank { "0" },
+            vipToken = login.vipToken,
+            t1 = login.t1,
+        )
+        val completed = if (resumed.loggedIn) {
+            runCatching { kugouLite.completeSession(resumed) }.getOrNull()
+        } else {
+            null
+        } ?: login
+        val credential = completed.copy(
+            // 补全失败时保留扫码拿到的 token，避免整次登录作废。
+            token = completed.token.ifBlank { login.token },
+            userid = completed.userid.ifBlank { login.userid },
+        )
         val edition = KugouClientEdition.CONCEPT
         val fields = linkedMapOf(
-            "userid" to login.userid,
-            "token" to login.token,
-            "vip_type" to login.vipType,
-            "vip_token" to login.vipToken,
-            "kg_t1" to login.t1,
+            "userid" to credential.userid,
+            "token" to credential.token,
+            "vip_type" to credential.vipType,
+            "vip_token" to credential.vipToken,
+            "kg_t1" to credential.t1,
             "dfid" to device.dfid.ifBlank { "-" },
             "kg_dfid" to device.dfid.ifBlank { "-" },
             "KUGOU_API_GUID" to device.installGuid,

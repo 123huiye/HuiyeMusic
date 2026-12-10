@@ -214,21 +214,6 @@ fun HomeScreen(
         qqLoggedIn, qqDailyCount, qqDailySongs, kugouLoggedIn, kugouDailyCount, kugouDailySongs, mosaicSnapshots,
     ) {
         mapOf(
-            RecommendationProvider.NETEASE to RecommendationVisual(RecommendationProvider.NETEASE,
-                Color(0xFFE60026), Color(0xFFB3001B), "网易云音乐",
-                if (neteaseLoggedIn) dailyStatus(neteaseDailyCount) else "登录后显示",
-                if (neteaseLoggedIn) mosaicSnapshots[MusicSource.NETEASE]?.songs ?: neteaseDailySongs else emptyList(),
-                mosaicSnapshots[MusicSource.NETEASE]?.identity.takeIf { neteaseLoggedIn }),
-            RecommendationProvider.NETEASE_RADAR to RecommendationVisual(RecommendationProvider.NETEASE_RADAR,
-                Color(0xFFE60026), Color(0xFFB3001B), "网易云音乐",
-                if (neteaseLoggedIn) dailyStatus(neteaseRadarCount) else "登录后显示",
-                if (neteaseLoggedIn) neteaseRadarMosaic?.songs ?: neteaseRadarSongs else emptyList(),
-                neteaseRadarMosaic?.identity.takeIf { neteaseLoggedIn }, title = "私人雷达"),
-            RecommendationProvider.QQ to RecommendationVisual(RecommendationProvider.QQ,
-                Color(0xFF31C27C), Color(0xFF1E8A55), "QQ音乐",
-                if (qqLoggedIn) dailyStatus(qqDailyCount) else "登录后显示",
-                if (qqLoggedIn) mosaicSnapshots[MusicSource.QQ]?.songs ?: qqDailySongs else emptyList(),
-                mosaicSnapshots[MusicSource.QQ]?.identity.takeIf { qqLoggedIn }),
             RecommendationProvider.KUGOU to RecommendationVisual(RecommendationProvider.KUGOU,
                 Color(0xFF2CA6F8), Color(0xFF1671B8), "酷狗音乐",
                 if (kugouLoggedIn) dailyStatus(kugouDailyCount) else "登录后显示",
@@ -238,12 +223,7 @@ fun HomeScreen(
     }
     val recommendations = remember(allRecommendationCards, selectedBuiltin, pluginSelected, neteaseLoggedIn, qqLoggedIn, kugouLoggedIn) {
         if (pluginSelected) emptyMap() else allRecommendationCards.filterValues { card ->
-            val loggedIn = when (card.musicSource) {
-                MusicSource.NETEASE -> neteaseLoggedIn
-                MusicSource.QQ -> qqLoggedIn
-                MusicSource.KUGOU -> kugouLoggedIn
-                else -> false
-            }
+            val loggedIn = card.musicSource == MusicSource.KUGOU && kugouLoggedIn
             loggedIn && (selectedBuiltin == null || selectedBuiltin == card.musicSource.name)
         }
     }
@@ -264,12 +244,6 @@ fun HomeScreen(
         val visibleModules = homeModuleOrder.orEmpty()
         buildSet {
             if (!pluginSelected) {
-                if (HomeModule.NETEASE_DAILY in visibleModules && neteaseLoggedIn &&
-                    (selectedBuiltin == null || selectedBuiltin == MusicSource.NETEASE.name))
-                    neteaseDailySongs.mapNotNullTo(this) { it.albumArtUri }
-                if (HomeModule.QQ_DAILY in visibleModules && qqLoggedIn &&
-                    (selectedBuiltin == null || selectedBuiltin == MusicSource.QQ.name))
-                    qqDailySongs.mapNotNullTo(this) { it.albumArtUri }
                 if (HomeModule.KUGOU_DAILY in visibleModules && kugouLoggedIn &&
                     (selectedBuiltin == null || selectedBuiltin == MusicSource.KUGOU.name))
                     kugouDailySongs.mapNotNullTo(this) { it.albumArtUri }
@@ -466,15 +440,6 @@ fun HomeScreen(
         if (!isPageActive || searchVisible) finishEditing()
     }
     val homeLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val radarArtworkPreparation = rememberHomeRadarArtworkPreparation(
-        snapshot = neteaseRadarMosaic,
-        accountSession = accountViewModel.neteaseSession,
-        scrollState = homeScrollState,
-        enabled = isPageActive && contentReady && !searchVisible && !pluginSelected && neteaseLoggedIn &&
-            (selectedBuiltin == null || selectedBuiltin == MusicSource.NETEASE.name) &&
-            homeModuleOrder?.contains(HomeModule.NETEASE_RADAR) == true &&
-            com.songguomusic.app.ui.motion.LocalDecorativeMotionAllowed.current,
-    )
     val renderModule: @Composable (HomeModule, HomeSourcePresentation, Boolean, Boolean) -> Unit =
         { module, content, onHome, lifted ->
             val retiring = content.source != browsingSource || content.source != displayedContent.source
@@ -483,39 +448,15 @@ fun HomeScreen(
             val provider = module.recommendationProvider
             when {
                 provider != null -> {
-                    val liveRadar = onHome && provider == RecommendationProvider.NETEASE_RADAR && !retiring
-                    if (liveRadar) SideEffect { radarArtworkPreparation.updateCardLifted(lifted) }
                     val visual = content.recommendations.getValue(provider)
                     RecommendationStrip(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = PageCardMetrics.HorizontalPadding)
-                            .progressivePageItem().testTag("home_motion_recommendation_${provider.name}")
-                            .then(if (liveRadar) Modifier.onGloballyPositioned(radarArtworkPreparation::placeCard) else Modifier),
+                            .progressivePageItem().testTag("home_motion_recommendation_${provider.name}"),
                         visual = visual,
                         clickEnabled = onHome && !lifted && !retiring && !editingCards,
                         onArtworkSettled = if (onHome) onArtworkSettled else { _ -> },
                         onClick = { if (canOpen()) onOpenDaily(visual.musicSource, visual.collection) },
                     )
-                }
-                module == HomeModule.PLUGIN_RECOMMENDATIONS -> {
-                    val plugin = content.plugin
-                    Column(Modifier.fillMaxWidth().padding(horizontal = PageCardMetrics.HorizontalPadding),
-                        verticalArrangement = Arrangement.spacedBy(recommendationCardSpacing)) {
-                        if (plugin != null) {
-                            PluginHomeRecommendations(
-                                source = plugin,
-                                state = content.pluginState,
-                                playingId = pluginRecommendationPlaying.takeIf { onHome && !retiring },
-                                accentState = animatedPlaybackColorState,
-                                clickEnabled = onHome && !editingCards && !retiring,
-                                onPlay = { card -> if (canOpen()) viewModel.playPluginRecommendation(card) },
-                                onOpenPlaylist = { playlist ->
-                                    if (canOpen() && viewModel.activePluginSource.value == plugin) onOpenPluginPlaylist(playlist)
-                                },
-                            )
-                        } else {
-                            HomeRecommendationMessage("插件推荐 · 切回插件音源后显示")
-                        }
-                    }
                 }
                 module == HomeModule.WEEKLY_LISTENING -> {
                     val date = listeningDate.value
@@ -592,7 +533,6 @@ fun HomeScreen(
     ) {
     CompositionLocalProvider(LocalCoverBackdrop provides searchBackdrop) {
     Box(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
-        radarArtworkPreparation.placeViewport(coordinates)
         homeInWindow = coordinates.boundsInWindow()
     }) {
         CaptureCoverBackdrop { capture ->
@@ -794,7 +734,6 @@ private data class HomeSourcePresentation(
 
 private fun HomeSourcePresentation.availableModules(): List<HomeModule> = HomeModule.entries.filter { module ->
     module.recommendationProvider?.let(recommendations::containsKey) ?: when (module) {
-        HomeModule.PLUGIN_RECOMMENDATIONS -> plugin != null
         HomeModule.WEEKLY_LISTENING, HomeModule.LISTENING_CURVE -> true
         HomeModule.RECENT_PLAYBACK -> recents.isNotEmpty()
         HomeModule.IMMERSIVE -> true
@@ -974,13 +913,10 @@ private data class RecommendationVisual(
     val returnKey: String? = null,
 ) {
     val musicSource: MusicSource get() = source ?: when (provider) {
-        RecommendationProvider.NETEASE, RecommendationProvider.NETEASE_RADAR -> MusicSource.NETEASE
-        RecommendationProvider.QQ -> MusicSource.QQ
         RecommendationProvider.KUGOU -> MusicSource.KUGOU
-        null -> MusicSource.PLUGIN
+        null -> MusicSource.LOCAL
     }
-    val collection: NeteaseRecommendationCollection get() = if (provider == RecommendationProvider.NETEASE_RADAR)
-        NeteaseRecommendationCollection.RADAR else NeteaseRecommendationCollection.DAILY
+    val collection: NeteaseRecommendationCollection get() = NeteaseRecommendationCollection.DAILY
 }
 
 @Composable

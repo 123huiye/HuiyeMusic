@@ -122,7 +122,7 @@ class PlayerViewModel @Inject constructor(
                 if (account != null) runCatching { neteaseAccountRepository.refreshLikedSongs() }
             }
         }
-        listOf(MusicSource.QQ, MusicSource.KUGOU).forEach { source ->
+        listOf(MusicSource.KUGOU).forEach { source ->
             viewModelScope.launch {
                 platformAccountRepository.session(source).map { it?.takeIf { it.loggedIn }?.userId }
                     .distinctUntilChanged().collectLatest { platformAccountRepository.restoreLiked(source) }

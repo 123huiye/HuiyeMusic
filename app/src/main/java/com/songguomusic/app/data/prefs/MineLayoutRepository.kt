@@ -19,13 +19,10 @@ import kotlinx.coroutines.flow.map
 
 internal val Context.mineLayoutStore: DataStore<Preferences> by preferencesDataStore(name = "mine_layout")
 
-enum class MineModule { LOCAL, NETEASE, QQ, KUGOU, SPOTIFY, QISHUI }
+enum class MineModule { LOCAL, KUGOU }
 
 val DEFAULT_MUSIC_ACCOUNT_ORDER = listOf(
-    MineModule.NETEASE,
     MineModule.KUGOU,
-    MineModule.QQ,
-    MineModule.QISHUI,
 )
 
 internal fun normalizeMusicAccountOrder(saved: List<MineModule>): List<MineModule> =
@@ -72,7 +69,7 @@ class MineLayoutRepository @Inject constructor(
 }
 
 private val BrowserBuiltins = listOf(
-    MusicSource.NETEASE, MusicSource.QQ, MusicSource.KUGOU, MusicSource.QISHUI, MusicSource.LOCAL,
+    MusicSource.KUGOU, MusicSource.LOCAL,
 )
 private val BrowsingPluginId = Regex("[a-z0-9][a-z0-9._-]{0,99}")
 

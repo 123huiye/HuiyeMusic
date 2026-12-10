@@ -83,7 +83,7 @@ internal fun playlistCreationTarget(selectedSource: MusicSource?): MusicSource =
     selectedSource ?: MusicSource.LOCAL
 
 internal fun supportsPlaylistCreation(source: MusicSource): Boolean =
-    source in setOf(MusicSource.LOCAL, MusicSource.NETEASE, MusicSource.KUGOU, MusicSource.QQ)
+    source in setOf(MusicSource.LOCAL, MusicSource.KUGOU)
 
 /** Refresh the selected account, or every connected account while the combined tab is visible. */
 internal fun accountPlaylistRefreshTargets(
@@ -91,7 +91,7 @@ internal fun accountPlaylistRefreshTargets(
     availableSources: List<MusicSource>,
 ): List<MusicSource> {
     val connectedAccounts = availableSources.filter { source ->
-        source in setOf(MusicSource.NETEASE, MusicSource.KUGOU, MusicSource.QQ, MusicSource.QISHUI)
+        source == MusicSource.KUGOU
     }
     return selectedSource?.takeIf(connectedAccounts::contains)?.let(::listOf)
         ?: if (selectedSource == null) connectedAccounts else emptyList()
@@ -105,14 +105,10 @@ internal fun availablePlaylistSources(
     neteaseLoggedIn: Boolean,
     loggedPlatformSources: Set<MusicSource>,
 ): List<MusicSource> = listOf(
-    MusicSource.NETEASE,
     MusicSource.KUGOU,
-    MusicSource.QQ,
-    MusicSource.QISHUI,
     MusicSource.LOCAL,
 ).filter { source ->
     when (source) {
-        MusicSource.NETEASE -> neteaseLoggedIn
         MusicSource.LOCAL -> true
         else -> source in loggedPlatformSources
     }
@@ -124,11 +120,8 @@ internal fun availablePlaylistSources(
  */
 internal fun interleavePlaylistsBySource(items: List<UnifiedPlaylistUiModel>): List<UnifiedPlaylistUiModel> {
     val sourceOrder = listOf(
-        MusicSource.NETEASE,
         MusicSource.KUGOU,
-        MusicSource.QQ,
         MusicSource.LOCAL,
-        MusicSource.QISHUI,
     )
     val groups = sourceOrder.associateWith { source ->
         items.asSequence()
@@ -208,34 +201,21 @@ internal fun buildMusicAccountModels(
     loadingSources: Set<MusicSource>,
 ): List<MusicAccountUiModel> = order.mapNotNull { module ->
     val source = module.accountSource() ?: return@mapNotNull null
-    if (source == MusicSource.SPOTIFY) return@mapNotNull null
-    if (source == MusicSource.NETEASE) {
-        MusicAccountUiModel(
-            source = source,
-            loggedIn = neteaseSession != null,
-            nickname = neteaseSession?.profile?.nickname.orEmpty(),
-            avatarUrl = neteaseSession?.profile?.avatarUrl.orEmpty(),
-            isVip = (neteaseSession?.profile?.vipType ?: 0) > 0,
-            writeReady = neteaseSession != null,
-            playlistCount = neteasePlaylistCount,
-            loading = source in loadingSources,
-            statusMessage = "登录后管理云端歌单",
-        )
-    } else {
-        val session = platformSessions[source]
-        MusicAccountUiModel(
-            source = source,
-            loggedIn = session?.loggedIn == true,
-            nickname = session?.nickname.orEmpty(),
-            avatarUrl = session?.avatarUrl.orEmpty(),
-            isVip = session?.vipKnown == true && session.vipType > 0,
-            writeReady = session?.writeReady == true,
-            playlistCount = platformPlaylistCounts[source] ?: 0,
-            loading = source in loadingSources,
-            statusMessage = session?.message?.takeIf(String::isNotBlank)
-                ?: "登录后同步账号音乐",
-        )
-    }
+    // 只保留酷狗概念版账号；其余音源已从产品中移除。
+    if (source != MusicSource.KUGOU) return@mapNotNull null
+    val session = platformSessions[source]
+    MusicAccountUiModel(
+        source = source,
+        loggedIn = session?.loggedIn == true,
+        nickname = session?.nickname.orEmpty(),
+        avatarUrl = session?.avatarUrl.orEmpty(),
+        isVip = session?.vipKnown == true && session.vipType > 0,
+        writeReady = session?.writeReady == true,
+        playlistCount = platformPlaylistCounts[source] ?: 0,
+        loading = source in loadingSources,
+        statusMessage = session?.message?.takeIf(String::isNotBlank)
+            ?: "登录后同步账号音乐",
+    )
 }
 
 internal fun buildUnifiedPlaylistModels(
@@ -281,23 +261,7 @@ internal fun buildUnifiedPlaylistModels(
                 ),
             )
         }
-        if (neteaseSession != null) {
-            neteasePlaylists.forEach { playlist ->
-                add(
-                    UnifiedPlaylistUiModel(
-                        stableKey = "NETEASE:${playlist.id}",
-                        source = MusicSource.NETEASE,
-                        name = playlist.name,
-                        songCount = playlist.trackCount,
-                        artworkUrl = playlist.coverUrl,
-                        detail = if (playlist.owned) "我创建的" else "我收藏的",
-                        owned = playlist.owned,
-                        destination = PlaylistDestination.NeteasePlaylist(playlist.id),
-                    ),
-                )
-            }
-        }
-        listOf(MusicSource.KUGOU, MusicSource.QQ, MusicSource.QISHUI).forEach { source ->
+        listOf(MusicSource.KUGOU).forEach { source ->
             if (platformSessions[source]?.loggedIn != true) return@forEach
             platformPlaylists[source].orEmpty().forEach { playlist ->
                 add(
@@ -308,14 +272,11 @@ internal fun buildUnifiedPlaylistModels(
                         songCount = playlist.trackCount,
                         artworkUrl = playlist.artworkUrl,
                         detail = when {
-                            source == MusicSource.QISHUI -> ""
                             playlist.owned -> "我创建的"
                             playlist.creatorName.isNotBlank() -> "收藏自 ${playlist.creatorName}"
                             else -> "我收藏的"
                         },
-                        destination = if (source == MusicSource.QQ || source == MusicSource.KUGOU) {
-                            PlaylistDestination.Platform(playlist)
-                        } else null,
+                        destination = PlaylistDestination.Platform(playlist),
                         owned = playlist.owned,
                     ),
                 )
@@ -326,10 +287,6 @@ internal fun buildUnifiedPlaylistModels(
 }
 
 private fun MineModule.accountSource(): MusicSource? = when (this) {
-    MineModule.NETEASE -> MusicSource.NETEASE
     MineModule.KUGOU -> MusicSource.KUGOU
-    MineModule.QQ -> MusicSource.QQ
-    MineModule.QISHUI -> MusicSource.QISHUI
-    MineModule.SPOTIFY -> MusicSource.SPOTIFY
-    MineModule.LOCAL -> null
+    else -> null
 }

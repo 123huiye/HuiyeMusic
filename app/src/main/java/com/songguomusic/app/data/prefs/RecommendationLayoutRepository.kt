@@ -24,7 +24,7 @@ internal val Context.recommendationLayoutStore: DataStore<Preferences> by
         produceMigrations = { listOf(ListeningCurveLayoutMigration) },
     )
 
-enum class RecommendationProvider { NETEASE, NETEASE_RADAR, QQ, KUGOU }
+enum class RecommendationProvider { KUGOU }
 
 private val providerOrderKey = stringPreferencesKey("provider_order")
 private val homeModuleOrderKey = stringPreferencesKey("home_module_order_v1")
@@ -96,12 +96,5 @@ internal fun MutablePreferences.writeHomeModuleLayout(layout: HomeModuleLayout) 
     this[providerOrderKey] = layout.providerOrder.joinToString(",") { it.name }
 }
 
-private fun normalizeRecommendationOrder(saved: List<RecommendationProvider>): List<RecommendationProvider> {
-    val order = (saved + RecommendationProvider.entries).distinct().toMutableList()
-    // Radar joined later. Only it needs a default position for older saved layouts.
-    if (RecommendationProvider.NETEASE_RADAR !in saved) {
-        order.remove(RecommendationProvider.NETEASE_RADAR)
-        order.add(order.indexOf(RecommendationProvider.NETEASE) + 1, RecommendationProvider.NETEASE_RADAR)
-    }
-    return order
-}
+private fun normalizeRecommendationOrder(saved: List<RecommendationProvider>): List<RecommendationProvider> =
+    (saved + RecommendationProvider.entries).distinct()

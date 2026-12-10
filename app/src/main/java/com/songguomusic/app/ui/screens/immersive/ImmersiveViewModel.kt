@@ -71,7 +71,7 @@ data class ImmersivePlaylist(
     }
 }
 
-internal val StageOnlineSources = listOf(MusicSource.NETEASE, MusicSource.KUGOU, MusicSource.QQ, MusicSource.QISHUI)
+internal val StageOnlineSources = listOf(MusicSource.KUGOU)
 
 internal fun filterStagePlaylists(playlists: List<ImmersivePlaylist>, selection: String?): List<ImmersivePlaylist> =
     playlists.filter {

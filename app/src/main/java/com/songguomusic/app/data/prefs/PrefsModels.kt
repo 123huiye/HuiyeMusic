@@ -366,11 +366,7 @@ enum class HomeModule(
     val id: String,
     val recommendationProvider: RecommendationProvider? = null,
 ) {
-    NETEASE_DAILY("recommendation:NETEASE", RecommendationProvider.NETEASE),
-    NETEASE_RADAR("recommendation:NETEASE_RADAR", RecommendationProvider.NETEASE_RADAR),
-    QQ_DAILY("recommendation:QQ", RecommendationProvider.QQ),
     KUGOU_DAILY("recommendation:KUGOU", RecommendationProvider.KUGOU),
-    PLUGIN_RECOMMENDATIONS("plugin_recommendations"),
     WEEKLY_LISTENING("weekly_listening"),
     IMMERSIVE("immersive"),
     RECENT_PLAYBACK("recent_playback"),
@@ -380,11 +376,7 @@ enum class HomeModule(
 private val legacyHomeModuleOrder = HomeModule.entries.filterNot { it == HomeModule.LISTENING_CURVE }
 
 val DEFAULT_HOME_MODULE_ORDER: List<HomeModule> = listOf(
-    HomeModule.NETEASE_DAILY,
-    HomeModule.NETEASE_RADAR,
-    HomeModule.QQ_DAILY,
     HomeModule.KUGOU_DAILY,
-    HomeModule.PLUGIN_RECOMMENDATIONS,
     HomeModule.WEEKLY_LISTENING,
     HomeModule.IMMERSIVE,
     HomeModule.RECENT_PLAYBACK,

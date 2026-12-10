@@ -143,11 +143,7 @@ private val HomeTrayGlyph = ImageVector.Builder(
 }.build()
 
 internal fun HomeModule.title(): String = when (this) {
-    HomeModule.NETEASE_DAILY -> "网易云每日推荐"
-    HomeModule.NETEASE_RADAR -> "私人雷达"
-    HomeModule.QQ_DAILY -> "QQ 每日推荐"
     HomeModule.KUGOU_DAILY -> "酷狗每日推荐"
-    HomeModule.PLUGIN_RECOMMENDATIONS -> "插件推荐"
     HomeModule.WEEKLY_LISTENING -> "聆听墙"
     HomeModule.LISTENING_CURVE -> "聆听曲线"
     HomeModule.IMMERSIVE -> "沉浸 · Enjoy"
