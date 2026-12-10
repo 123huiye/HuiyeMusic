@@ -134,6 +134,13 @@ internal data class ListeningCalendarSourceSettings(
     val excludedSources: Set<String>,
 )
 
+/**
+ * Sources that can actually contribute listening records in this build. The enum keeps every
+ * historical platform so stored cookies and history stay readable, but only these two are reachable
+ * from the UI, so they are the only ones that may appear as a calendar filter.
+ */
+private val LISTENING_CALENDAR_SOURCES = listOf(MusicSource.LOCAL, MusicSource.KUGOU)
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
@@ -224,7 +231,8 @@ class SettingsViewModel @Inject constructor(
             .filter { it.startsWith("PLUGIN:") }
             .sorted()
         val names = buildMap {
-            MusicSource.entries.filter { it != MusicSource.PLUGIN }.forEach { put(it.name, it.displayName) }
+            // Only sources this build can actually play from get a calendar toggle.
+            LISTENING_CALENDAR_SOURCES.forEach { put(it.name, it.displayName) }
             pluginSources.forEach { source ->
                 val name = installedNames[source]?.takeIf(String::isNotBlank) ?: source.removePrefix("PLUGIN:")
                 put(source, if (name.isBlank()) "插件" else "${name}（插件）")
