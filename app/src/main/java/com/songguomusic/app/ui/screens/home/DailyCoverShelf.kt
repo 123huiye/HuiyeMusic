@@ -7,14 +7,19 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -32,6 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.songguomusic.app.data.model.Song
 import com.songguomusic.app.ui.components.*
@@ -197,6 +203,10 @@ internal fun DailyCoverShelf(
     var sceneVelocity by remember(rendererOwnerKey) { mutableFloatStateOf(0f) }
     var switchPhase by remember(rendererOwnerKey) { mutableStateOf(DailyCdSwitchPhase.IDLE) }
     var rackCompactTarget by remember(rendererOwnerKey) { mutableFloatStateOf(if (viewing) 1f else 0f) }
+    // 3D 唱机（three.js + model.glb，见 asset daily_cd/）默认不创建 WebView：一个 GL 场景要吃掉
+    // 常驻 WebView 进程、1.6MB assets 解析和持续 GPU 占用，而它在视觉上等价于一张封面。
+    // 只有用户主动点「3D 唱机」才组合 DailyCdShelfScene，离开该模块即释放。
+    var dailyCdSceneEnabled by remember(rendererOwnerKey) { mutableStateOf(false) }
     val rackCompact by animateFloatAsState(
         rackCompactTarget,
         animationSpec = motion.spatialSpring(stiffness = 2000f, visibilityThreshold = .001f),
@@ -399,13 +409,22 @@ internal fun DailyCoverShelf(
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
-                        DailyCdShelfScene(songs, rendererOwnerKey, renderedPosition, openedSongKey, opening, extractions, rackCompact,
-                            cardSize, spacingPx, touchIntensity, touchColor,
-                            touchArtworkColor != null, song.stableKey, artworkFocusIndex = selected, onSelect = { index ->
-                                if (inspectedSongKey == songs[index].stableKey ||
-                                    (extractions[songs[index].stableKey] ?: 0f) > .001f) onInspect(null)
-                                else inspect(index)
-                            })
+                        if (!dailyCdSceneEnabled) {
+                            StaticDailyCdCover(
+                                song = song,
+                                cardSize = cardSize,
+                                onOpen = { inspect(selected) },
+                                onEnableScene = { dailyCdSceneEnabled = true },
+                            )
+                        } else {
+                            DailyCdShelfScene(songs, rendererOwnerKey, renderedPosition, openedSongKey, opening, extractions, rackCompact,
+                                cardSize, spacingPx, touchIntensity, touchColor,
+                                touchArtworkColor != null, song.stableKey, artworkFocusIndex = selected, onSelect = { index ->
+                                    if (inspectedSongKey == songs[index].stableKey ||
+                                        (extractions[songs[index].stableKey] ?: 0f) > .001f) onInspect(null)
+                                    else inspect(index)
+                                })
+                        }
                     }
                 }
             }
@@ -458,6 +477,43 @@ internal fun DailyCoverShelf(
         DailyShelfListHint(onShowList, swipeProgress,
             Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottomClearance)
                 .onboardingAnchor("daily_cd_list"))
+    }
+}
+
+/**
+ * 3D 唱机的静态替身：一张封面 + 唱片中心孔，点击打开当前推荐的详情；
+ * 右下角「3D 唱机」按钮才真正创建 WebGL 场景。视觉与 CD 架一致，但没有 GL 常驻开销。
+ */
+@Composable
+private fun StaticDailyCdCover(
+    song: Song,
+    cardSize: Dp,
+    onOpen: () -> Unit,
+    onEnableScene: () -> Unit,
+) {
+    Box(Modifier.size(cardSize).testTag("daily_cd_static_cover")) {
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(cardSize * .045f))
+            .background(Color.Black.copy(alpha = .28f))
+            .clickable(onClick = onOpen), contentAlignment = Alignment.Center) {
+            coil3.compose.AsyncImage(
+                model = song.albumArtUri,
+                contentDescription = song.title + " 封面",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // 唱片中心孔：让静态封面读起来仍是一张 CD，而不是普通方块。
+            Box(Modifier.size(cardSize * .20f).clip(CircleShape).background(Color.Black.copy(alpha = .30f)))
+            Box(Modifier.size(cardSize * .05f).clip(CircleShape).background(Color.White.copy(alpha = .55f)))
+        }
+        Box(Modifier.align(Alignment.BottomEnd).padding(cardSize * .045f)
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.Black.copy(alpha = .42f))
+            .clickable(onClick = onEnableScene)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .testTag("daily_cd_enable_scene")) {
+            Text("3D 唱机", color = Color.White.copy(alpha = .92f),
+                style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 

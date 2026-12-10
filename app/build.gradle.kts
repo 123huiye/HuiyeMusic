@@ -105,6 +105,16 @@ android {
 
     compileSdk = 37
 
+    androidResources {
+
+        // opencc4j 会带上 houbb:nlp-common 的 5.2MB 词频词典（word_freq_dict）与 40KB 通用繁简字表。
+        // 本应用的繁简转换只用 opencc 自带的 data/dictionary/*，从不做分词，因此这两份资源属于纯负重：
+        // 排除后启动/首帧不再有 5.2MB 的 assets 读入，繁简转换路径完全不受影响。
+        // 注意：该模式按「文件名」匹配，不能带目录前缀（写 nlp/word_freq_dict.txt 不会命中）。
+        ignoreAssetsPattern = "!word_freq_dict.txt:!chinese_ts_char.txt"
+
+    }
+
 
 
     defaultConfig {
@@ -285,6 +295,12 @@ android {
         resources {
 
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+
+            // opencc4j 依赖链里的 houbb:nlp-common 带了一份 5.2MB 词频词典 + 40KB 通用繁简字表。
+            // 本应用只用 opencc 自带的 data/dictionary/* 做繁简转换，从不分词，因此这两份是纯负重。
+            // 把它们从 APK 中剔除：启动与首帧不再读入 5.2MB assets，繁简转换路径不受影响。
+            excludes += "**/word_freq_dict.txt"
+            excludes += "**/chinese_ts_char.txt"
 
         }
 

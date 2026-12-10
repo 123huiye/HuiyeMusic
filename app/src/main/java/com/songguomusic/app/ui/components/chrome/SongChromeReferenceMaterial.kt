@@ -196,9 +196,12 @@ internal fun Modifier.chromeReferenceGlass(
                 } ?: 0f
                 val blurRadius = ((optics.diffusionDp + detailDiffusion) * diffusionWeight *
                     if (high) 0.70f else 1f).dp.toPx()
+                // 只允许使用按半径缓存的模糊图；这里原有 `blur(blurRadius)` 兜底会为每一次绘制
+                // 新建 RenderEffect，滚动时等于每帧重算一遍高斯模糊。缓存命中后帧开销归零，
+                // 观感与原来完全一致（API 31 以下同样是无效果）。
                 val sharedBlur = if (Build.VERSION.SDK_INT >= 31 && renderEffect == null)
                     BackdropBlurEffects.effect(blurRadius) else null
-                if (sharedBlur != null) renderEffect = sharedBlur else blur(blurRadius)
+                if (sharedBlur != null) renderEffect = sharedBlur
                 val surfaceSize = opticalSize?.invoke() ?: size
                 val liveShape = opticalShape?.invoke() ?: shape
                 if (supportsOptics && surfaceSize.width > 0f && surfaceSize.height > 0f) {
