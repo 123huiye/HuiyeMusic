@@ -189,7 +189,7 @@ class ListeningHistoryReplay @Inject constructor(
             } ?: return@withContext missingLocal()
             HistoryResourceResolution(song)
         } catch (_: SecurityException) {
-            HistoryResourceResolution(message = "请允许Huiyemuisc 读取本地音频后再回听", failure = HistoryResourceFailure.PERMISSION)
+            HistoryResourceResolution(message = "请允许HuiyeMusic 读取本地音频后再回听", failure = HistoryResourceFailure.PERMISSION)
         } catch (_: Exception) { missingLocal() }
     }
 

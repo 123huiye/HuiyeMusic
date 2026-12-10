@@ -39,7 +39,7 @@ internal fun rememberUpdateBackupActionsContent(
     val copyLink: (String) -> Unit = { url ->
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: error("Clipboard unavailable")
-        clipboard.setPrimaryClip(ClipData.newPlainText("Huiyemuisc备用下载", url))
+        clipboard.setPrimaryClip(ClipData.newPlainText("HuiyeMusic备用下载", url))
     }
     val openExternal: (String) -> Unit = { url ->
         context.startActivity(

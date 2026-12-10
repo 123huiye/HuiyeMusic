@@ -40,7 +40,7 @@ internal data class CoverSaveResult(
 
 /**
  * Fetch the full-resolution original artwork for [uri] and persist it into the app's dedicated
- * cover directory (`Pictures/Huiyemuisc/歌单封面` or `Pictures/Huiyemuisc/专辑封面` on API 29+, or the
+ * cover directory (`Pictures/HuiyeMusic/歌单封面` or `Pictures/HuiyeMusic/专辑封面` on API 29+, or the
  * app-scoped external Pictures directory on API 26–28) without requiring legacy storage permissions.
  */
 internal suspend fun saveCoverImageToAppFolder(
@@ -59,7 +59,7 @@ internal suspend fun saveCoverImageToAppFolder(
         val safeTitle = sanitizeCoverFileName(title, category.displayLabel)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val fileName = "${safeTitle}_${stamp}.jpg"
-        val relativeFolder = "Huiyemuisc/${category.folderName}"
+        val relativeFolder = "HuiyeMusic/${category.folderName}"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveViaMediaStore(appContext, bitmap, fileName, "${Environment.DIRECTORY_PICTURES}/$relativeFolder")

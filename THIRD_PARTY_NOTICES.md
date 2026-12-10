@@ -1,11 +1,11 @@
 # Third-Party Notices & Attributions
 
-Huiyemuisc (`com.songguomusic.app`) is distributed under the **GNU General Public License v3.0 (GPL-3.0)** (see [`LICENSE`](LICENSE)).
+HuiyeMusic (`com.huiyemusic.app`) is distributed under the **GNU General Public License v3.0 (GPL-3.0)** (see [`LICENSE`](LICENSE)).
 All third-party copyrights, trademarks, and licenses remain the property of their respective rights holders.
 
 ## 0. Upstream — 松果 SONG (GPL-3.0)
 
-Huiyemuisc is a derivative work of **松果 SONG** (`SongTuT666/Songguo-SONG`, GPL-3.0). The UI, navigation, playback stage, library and settings layers are inherited from upstream; the Kugou concept-edition login and data APIs have been reimplemented in this fork. Per GPL-3.0, upstream copyright notices and license texts are preserved unchanged and must not be removed on redistribution.
+HuiyeMusic is a derivative work of **松果 SONG** (`SongTuT666/Songguo-SONG`, GPL-3.0). The UI, navigation, playback stage, library and settings layers are inherited from upstream; the Kugou concept-edition login and data APIs have been reimplemented in this fork. Per GPL-3.0, upstream copyright notices and license texts are preserved unchanged and must not be removed on redistribution.
 
 ---
 

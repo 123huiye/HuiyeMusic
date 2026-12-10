@@ -386,7 +386,7 @@ internal fun SettingsScreen(
                 SettingsCategoryMenu(onRowPositioned = expansion::recordRow) {
                     if (liveCategoryInputAllowed()) expansion.open(it)
                 }
-                Text("Huiyemuisc · ${BuildConfig.VERSION_NAME}",
+                Text("HuiyeMusic · ${BuildConfig.VERSION_NAME}",
                     Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -88,7 +88,7 @@ internal object BackupCodec {
     }
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     fun decrypt(bytes: ByteArray, password: CharArray): LocalBackup {
-        require(bytes.size in 52..MAX_BYTES) { "不是有效的Huiyemuisc备份文件" }
+        require(bytes.size in 52..MAX_BYTES) { "不是有效的HuiyeMusic备份文件" }
         val format = when {
             bytes.copyOfRange(0, 8).contentEquals(magic1) -> 1
             bytes.copyOfRange(0, 8).contentEquals(magic2) -> 2
@@ -96,7 +96,7 @@ internal object BackupCodec {
             else -> 0
         }
         require(format != 0) {
-            "不是有效的Huiyemuisc备份文件"
+            "不是有效的HuiyeMusic备份文件"
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(password, bytes.copyOfRange(8, 24)),
@@ -115,7 +115,7 @@ internal object BackupCodec {
                 }
             }
             decoded.also {
-                require(it.format == format) { "请更新Huiyemuisc后恢复此备份格式" }
+                require(it.format == format) { "请更新HuiyeMusic后恢复此备份格式" }
                 validateContents(it)
             }
         }
@@ -123,7 +123,7 @@ internal object BackupCodec {
     }
     /** A format is complete only with every data family it promises; reject partial restores. */
     internal fun validateContents(backup: LocalBackup) {
-        require(backup.format in 1..3) { "请更新Huiyemuisc后处理此备份格式" }
+        require(backup.format in 1..3) { "请更新HuiyeMusic后处理此备份格式" }
         require((backup.format == 1 && backup.listeningRecords == null) ||
             (backup.format >= 2 && backup.listeningRecords != null)) { "备份聆听记录不完整" }
         require(backup.format == 1 || backup.listeningRecords?.state?.migrationCompleted == true) {

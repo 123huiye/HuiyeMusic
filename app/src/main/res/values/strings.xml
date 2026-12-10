@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Huiyemuisc</string>
+    <string name="app_name">HuiyeMusic</string>
     <string name="tab_library">音乐库</string>
     <string name="tab_songs">歌曲</string>
     <string name="tab_albums">专辑</string>
     <string name="tab_artists">歌手</string>
     <string name="permission_title">需要音乐文件访问权限</string>
-    <string name="permission_desc">Huiyemuisc 需要读取手机中的音乐文件，才能为你播放本地音乐。\n\n我们不会上传或收集你的任何文件。</string>
+    <string name="permission_desc">HuiyeMusic 需要读取手机中的音乐文件，才能为你播放本地音乐。\n\n我们不会上传或收集你的任何文件。</string>
     <string name="permission_grant">授予权限</string>
     <string name="no_music_found">没有找到本地音乐\n请确认手机里存有音乐文件</string>
     <string name="favorites_only">只看收藏</string>

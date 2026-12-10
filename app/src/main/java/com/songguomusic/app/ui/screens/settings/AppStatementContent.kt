@@ -47,7 +47,7 @@ internal data class AppStatementSection(
 internal val AppStatementSections: List<AppStatementSection> = listOf(
     AppStatementSection(
         title = "仅供学习与技术交流",
-        body = "Huiyemuisc 为个人项目，仅用于学习与技术交流，非任何音乐平台的官方客户端，也不隶属于任何音乐平台或公司。",
+        body = "HuiyeMusic 为个人项目，仅用于学习与技术交流，非任何音乐平台的官方客户端，也不隶属于任何音乐平台或公司。",
     ),
     AppStatementSection(
         title = "不提供音频资源",
@@ -63,7 +63,7 @@ internal val AppStatementSections: List<AppStatementSection> = listOf(
     ),
     AppStatementSection(
         title = "开源协议与上游来源",
-        body = "Huiyemuisc 基于松果 SONG（SongTuT666/Songguo-SONG，GNU GPL-3.0）二次开发，界面与交互沿用其实现，酷狗概念版登录与数据接口另行重写。按 GPL-3.0 要求，本项目同样以 GPL-3.0 发布，并保留上游版权与许可声明；再分发时不得移除这些声明。",
+        body = "HuiyeMusic 基于松果 SONG（SongTuT666/Songguo-SONG，GNU GPL-3.0）二次开发，界面与交互沿用其实现，酷狗概念版登录与数据接口另行重写。按 GPL-3.0 要求，本项目同样以 GPL-3.0 发布，并保留上游版权与许可声明；再分发时不得移除这些声明。",
     ),
     AppStatementSection(
         title = "开源引用与致谢",

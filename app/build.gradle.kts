@@ -109,7 +109,7 @@ android {
 
     defaultConfig {
 
-        applicationId = "com.huiyemuisc.app"
+        applicationId = "com.huiyemusic.app"
 
         minSdk = 26
 
@@ -223,6 +223,18 @@ android {
     }
 
 
+
+    // 签名一致性护栏：release 组包必须使用 .private/signing/HuiyeMusic-Release.jks。
+    // 一旦密钥缺失就构建失败，而不是回退到调试密钥——换密钥会让已安装用户无法覆盖升级。
+    tasks.matching { it.name.contains("Release") && (it.name.startsWith("assemble") || it.name.startsWith("bundle")) }
+        .configureEach {
+            doFirst {
+                check(hasReleaseSigning) {
+                    "缺少 .private/signing/keystore.properties 或 HuiyeMusic-Release.jks：" +
+                        "release 必须使用固定发布密钥签名，禁止回退到调试密钥。"
+                }
+            }
+        }
 
     // Allows data-preserving device tests against the development-signed release-like APK.
 

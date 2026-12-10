@@ -145,7 +145,7 @@ internal object UpdatePolicy {
         require(text.length <= 64 * 1024) { "更新说明过大" }
         val manifest = json.decodeFromString<UpdateManifest>(text)
         require(manifest.schemaVersion == 1) { "暂不支持此更新格式" }
-        require(manifest.packageName == BuildConfig.APPLICATION_ID) { "安装包不属于当前Huiyemuisc应用" }
+        require(manifest.packageName == BuildConfig.APPLICATION_ID) { "安装包不属于当前HuiyeMusic应用" }
         require(manifest.versionCode > 0 && manifest.minSdk >= 26) { "更新版本信息无效" }
         require(manifest.versionName.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+"))) { "更新版本号无效" }
         require(manifest.sizeBytes in 1..MAX_APK_BYTES) { "安装包大小无效" }

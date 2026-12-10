@@ -450,7 +450,7 @@ internal fun rememberCoverSaveController(
     if (confirmVisible && coverUri != null) {
         LiquidGlassConfirmDialog(
             title = "保存封面",
-            message = "将当前${category.displayLabel}封面原图保存到 Huiyemuisc/${category.folderName}？",
+            message = "将当前${category.displayLabel}封面原图保存到 HuiyeMusic/${category.folderName}？",
             confirmLabel = "保存",
             dismissLabel = "取消",
             confirmEnabled = !saving,

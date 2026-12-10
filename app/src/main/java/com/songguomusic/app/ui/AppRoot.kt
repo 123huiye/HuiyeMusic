@@ -1508,7 +1508,7 @@ private fun AppRootContent(measureHomeStartup: Boolean, motionSettingsReady: Boo
                         (!playerTransitionVisible || playerActiveForOnboarding || currentRoute == Routes.IMMERSIVE)
                     AppUpdateHost(
                         viewModel = updateViewModel,
-                        // Huiyemuisc ships without an update channel: the upstream release feed belongs to
+                        // HuiyeMusic ships without an update channel: the upstream release feed belongs to
                         // another package, so an automatic check could only ever offer the wrong APK.
                         allowAutomaticCheck = false,
                         canShowDialog = false,
