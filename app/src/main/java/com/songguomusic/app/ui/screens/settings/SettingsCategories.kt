@@ -63,11 +63,6 @@ internal enum class SettingsCategory(
         description = "加密备份与恢复本地数据",
         sectionKeys = setOf("data-backup"),
     ),
-    UPDATES(
-        title = "更新与下载",
-        description = "版本更新与备用下载",
-        sectionKeys = setOf("version-update", "backup-downloads"),
-    ),
     STATEMENT(
         title = "使用声明",
         description = "免责说明、防骗提示与开源致谢",
@@ -117,7 +112,6 @@ internal fun SettingsCategoryMenu(
                         SettingsCategory.PLUGINS -> SoftLiquidGlyph.LIBRARY
                         SettingsCategory.LISTENING -> SoftLiquidGlyph.LISTENING_ARCHIVE
                         SettingsCategory.BACKUP -> SoftLiquidGlyph.BACKUP_RESTORE
-                        SettingsCategory.UPDATES -> SoftLiquidGlyph.UPDATE_DOWNLOAD
                         SettingsCategory.STATEMENT -> SoftLiquidGlyph.STATEMENT
                     },
                     contentDescription = null,

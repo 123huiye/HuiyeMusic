@@ -232,10 +232,10 @@ internal enum class OnboardingScene(
                 fallbackAnchorKey = "account_sheet_card",
                 cornerRadiusDp = 24f,
                 paddingDp = 6f,
-                fallbackLeftF = 0.16f,
-                fallbackTopF = 0.56f,
-                fallbackRightF = 0.95f,
-                fallbackBottomF = 0.66f,
+                fallbackLeftF = 0.06f,
+                fallbackTopF = 0.75f,
+                fallbackRightF = 0.94f,
+                fallbackBottomF = 0.955f,
                 preferTooltipBelow = false,
             ),
         ),
@@ -582,6 +582,10 @@ internal fun OnboardingGuideOverlay(
 
     DisposableEffect(anchors, displayScene) {
         anchors.listening = true
+        // Anchors laid out before the overlay appeared are already registered but never
+        // bumped `version` (updates only bump while listening). Force one re-read so the
+        // spotlight locks onto the live control instead of the hardcoded fallback rect.
+        anchors.version.intValue += 1
         onDispose { anchors.listening = false }
     }
     // Observe layout settlements only while the overlay is visible.

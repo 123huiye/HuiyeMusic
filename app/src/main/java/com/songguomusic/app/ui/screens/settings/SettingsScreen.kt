@@ -100,9 +100,6 @@ import com.songguomusic.app.ui.motion.armSurfaceVisualOnTouch
 import com.songguomusic.app.ui.motion.rememberSurfaceVisual
 import com.songguomusic.app.ui.motion.surfaceControlSource
 import com.songguomusic.app.ui.motion.surfaceReturnTarget
-import com.songguomusic.app.update.rememberUpdateBackupActionsContent
-import com.songguomusic.app.update.UpdateActionButton
-import com.songguomusic.app.update.UpdateDialogSourceKey
 import com.songguomusic.app.update.UpdateViewModel
 import com.songguomusic.app.data.listening.ListeningRecordRepository
 import com.songguomusic.app.data.model.MusicSource
@@ -279,9 +276,6 @@ internal fun SettingsScreen(
     val glassShape = RoundedCornerShape(22.dp)
     val updateButtonContainerColor = palette.accent.copy(alpha = 0.14f)
     val updateButtonBorderColor = palette.accentMuted.copy(alpha = 0.50f)
-    // These labels are captured outside the Dialog, so match its material explicitly.
-    val downloadsInk = SettingsReferenceGlassInk
-    val downloadsMuted = SettingsReferenceGlassSecondaryInk
 
     val expansion = rememberSettingsCategoryExpansion()
     val category = expansion.category
@@ -294,7 +288,6 @@ internal fun SettingsScreen(
     val appearancePrepared = rememberSettingsCategoryVisited(category == SettingsCategory.APPEARANCE)
     val listeningPrepared = rememberSettingsCategoryVisited(category == SettingsCategory.LISTENING)
     val backupPrepared = rememberSettingsCategoryVisited(category == SettingsCategory.BACKUP)
-    val updatesPrepared = rememberSettingsCategoryVisited(category == SettingsCategory.UPDATES)
     var readyCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     val categoryListScroll = remember { ScrollState(0) }
     if (topLevelPage && topLevelOverviewIdle != null) {
@@ -355,13 +348,6 @@ internal fun SettingsScreen(
         val dataBackupContent: @Composable () -> Unit = if (backupPrepared) rememberDataBackupSectionContent(
             updateButtonContainerColor, updateButtonBorderColor,
             showDialogs = rootCardInteractive && expansion.isDetailInteractive && category == SettingsCategory.BACKUP && readyCategory == category)
-            else ({})
-        val backupDownloadsContent: @Composable () -> Unit = if (updatesPrepared) rememberUpdateBackupActionsContent(
-            modifier = Modifier.fillMaxWidth().settingsDetailSurface(glassShape)
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            ink = downloadsInk, muted = downloadsMuted,
-            buttonContainerColor = updateButtonContainerColor,
-            buttonBorderColor = updateButtonBorderColor)
             else ({})
         val windowOverlay: @Composable BoxScope.() -> Unit = {
             DisposableEffect(category, rootCardInteractive) {
@@ -518,47 +504,6 @@ internal fun SettingsScreen(
             }
             settingsSection(selectedCategory, "data-backup", 24.dp) {
                 dataBackupContent()
-            }
-            settingsSection(selectedCategory, "version-update", 12.dp) {
-                val updateState by updateViewModel.state.collectAsStateWithLifecycle()
-                val updateSource = LocalSurfaceSource.current
-                Column(
-                    Modifier.fillMaxWidth().settingsDetailSurface(glassShape)
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("当前版本", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold)
-                        }
-                        UpdateActionButton(
-                            label = "检查更新",
-                            onClick = {
-                                updateSource.returnAnchor(UpdateDialogSourceKey)?.let { anchor ->
-                                    updateSource.recordAnchor(anchor) { updateSource.returnAnchor(UpdateDialogSourceKey) }
-                                }
-                                updateViewModel.check(manual = true)
-                            },
-                            enabled = rootCardInteractive && !updateState.dialogVisible,
-                            modifier = Modifier.weight(1f).testTag(UpdateDialogSourceKey)
-                                .surfaceReturnTarget(UpdateDialogSourceKey, enabled = rootCardInteractive, cornerRadius = 14.dp),
-                            containerColor = updateButtonContainerColor,
-                            borderColor = updateButtonBorderColor,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-            settingsSection(selectedCategory, "backup-downloads", 0.dp) {
-                // Keep the quieter card in the same artwork-derived color family as the primary card.
-                backupDownloadsContent()
             }
             settingsSection(selectedCategory, "app-statement", 0.dp) {
                 AppStatementSettingsContent(

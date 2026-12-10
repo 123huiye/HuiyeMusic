@@ -117,7 +117,7 @@ internal fun MusicSourceAccountMark(
         val avatarSize = if (fillsDock) Modifier.fillMaxSize().padding(3.dp)
             else Modifier.align(Alignment.TopStart).size(39.dp)
         if (local) {
-            Image(painterResource(R.drawable.song_local_account_avatar), contentDescription = null,
+            Image(painterResource(R.drawable.ic_local_music_avatar), contentDescription = null,
                 modifier = avatarSize.clip(CircleShape).testTag("${testTagPrefix}_avatar"))
         } else if (avatar != null) key(selection, avatar) {
             ArtworkImage(

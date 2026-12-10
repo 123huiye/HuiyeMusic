@@ -362,7 +362,9 @@ internal fun MusicSourceSwitcher(
     val localResize = if (card == null)
         Modifier.animateContentSize(animationSpec = motion.spatialSpring(), alignment = Alignment.BottomEnd)
     else Modifier
-    BoxWithConstraints(modifier.fillMaxWidth().onboardingAnchor("account_sheet_card", enabled = enabled).testTag("music_source_switcher").then(localResize)
+    // Anchor measurement must not depend on interactivity: the onboarding guide shows this panel in
+    // peek mode (`enabled == false`) and still needs its real screen rect for the spotlight.
+    BoxWithConstraints(modifier.fillMaxWidth().onboardingAnchor("account_sheet_card").testTag("music_source_switcher").then(localResize)
         .sourceCardSwipe(
             enabled = canExpand,
             onProgress = { swipeProgress = (-it).coerceIn(0f, 1f) },
@@ -397,7 +399,7 @@ internal fun MusicSourceSwitcher(
                         }
                     }
                 } else if (showHint) {
-                    Box(Modifier.fillMaxWidth().onboardingAnchor("account_sheet_hint", enabled = enabled), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().onboardingAnchor("account_sheet_hint"), contentAlignment = Alignment.Center) {
                         SourceExpandHint(expanded = complete, enabled = enabled,
                             onClick = {
                                 sourceHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

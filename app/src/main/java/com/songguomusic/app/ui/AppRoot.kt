@@ -1508,9 +1508,10 @@ private fun AppRootContent(measureHomeStartup: Boolean, motionSettingsReady: Boo
                         (!playerTransitionVisible || playerActiveForOnboarding || currentRoute == Routes.IMMERSIVE)
                     AppUpdateHost(
                         viewModel = updateViewModel,
-                        allowAutomaticCheck = startupReady && !statementDialogVisible && currentRoute == Routes.ROOT &&
-                            topLevelPagerState.currentPage != SongChromeDestination.Settings.ordinal,
-                        canShowDialog = !statementDialogVisible && currentRoute == Routes.ROOT && !accountOwnsInput,
+                        // Huiyemuisc ships without an update channel: the upstream release feed belongs to
+                        // another package, so an automatic check could only ever offer the wrong APK.
+                        allowAutomaticCheck = false,
+                        canShowDialog = false,
                         glassColor = miniBarColor,
                     )
                     if (statementDialogVisible) {
